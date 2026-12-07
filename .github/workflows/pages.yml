@@ -15,11 +15,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-publish:
+  build-and-deploy:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deploy-actions.outputs.page_url }}
+      url: ${{ steps.api-deploy.outputs.page_url }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -35,9 +35,29 @@ jobs:
       - name: Add .nojekyll (keep hashed asset names)
         run: touch web/dist/.nojekyll
 
-      # Path 1: repository uses "Deploy from a branch" -> pushing to gh-pages
-      # publishes the site.
-      - name: Publish to gh-pages branch
+      # Which publishing source did the repo owner pick in Settings -> Pages?
+      #   "workflow" -> GitHub Actions   (deploy through the Pages API)
+      #   "legacy"   -> Deploy from a branch (push to gh-pages + request a build)
+      #   "none"     -> Pages not enabled yet
+      - name: Detect Pages configuration
+        id: pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          code=$(curl -sS -o /tmp/pages.json -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages")
+          if [ "$code" = "200" ]; then
+            build_type=$(python3 -c 'import json;print(json.load(open("/tmp/pages.json")).get("build_type") or "legacy")')
+          else
+            build_type="none"
+          fi
+          echo "Pages API HTTP $code, build_type=$build_type"
+          echo "build_type=$build_type" >> "$GITHUB_OUTPUT"
+
+      - name: Publish build to the gh-pages branch
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -47,21 +67,37 @@ jobs:
           user_email: github-actions[bot]@users.noreply.github.com
           commit_message: "deploy: ${{ github.sha }}"
 
-      # Path 2: repository uses "GitHub Actions" as the Pages source. These
-      # steps are no-ops unless Pages is configured for the Actions source, so
-      # the workflow succeeds either way.
-      - name: Configure Pages
-        id: configure-pages
+      # Branch source: commits pushed with GITHUB_TOKEN do not trigger a Pages
+      # build by themselves, so ask the Pages API for a rebuild explicitly.
+      - name: Request Pages rebuild (branch source)
+        if: steps.pages.outputs.build_type == 'legacy'
         continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          code=$(curl -sS -o /tmp/build.json -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages/builds")
+          echo "POST /pages/builds -> HTTP $code"
+          cat /tmp/build.json || true
+
+      # Actions source: the official Pages deployment flow.
+      - name: Configure Pages (Actions source)
+        if: steps.pages.outputs.build_type == 'workflow'
         uses: actions/configure-pages@v5
       - name: Upload Pages artifact
-        if: steps.configure-pages.outcome == 'success'
-        continue-on-error: true
+        if: steps.pages.outputs.build_type == 'workflow'
         uses: actions/upload-pages-artifact@v3
         with:
           path: web/dist
-      - name: Deploy with the Pages API
-        id: deploy-actions
-        if: steps.configure-pages.outcome == 'success'
-        continue-on-error: true
+      - name: Deploy to GitHub Pages (Actions source)
+        if: steps.pages.outputs.build_type == 'workflow'
+        id: api-deploy
         uses: actions/deploy-pages@v4
+
+      - name: Explain when Pages is not enabled yet
+        if: steps.pages.outputs.build_type == 'none'
+        run: |
+          echo "::warning::GitHub Pages is not enabled yet. Enable it once in Settings -> Pages: choose Source 'GitHub Actions' (recommended) or 'Deploy from a branch' -> gh-pages / (root). The build is already published to the gh-pages branch."
