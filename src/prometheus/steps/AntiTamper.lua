@@ -20,6 +20,12 @@ AntiTamper.SettingsDescriptor = {
 		default = true,
 		description = "Use debug library. (Recommended, however scripts will not work without debug library.)",
 	},
+	EngineGrid = {
+		type = "boolean",
+		default = false,
+		description = "Verify Roblox datatypes, instances, services and container contracts at runtime. "
+			.. "Only runs inside a real client, so it is safe on executors, but it costs output size.",
+	},
 	ExecutorSafe = {
 		type = "boolean",
 		default = false,
@@ -94,6 +100,7 @@ function AntiTamper:apply(ast, pipeline)
 		return ast
 	end
 	local executorSafe = self.ExecutorSafe == true
+	local engineGrid = self.EngineGrid == true
 
 	local code = generateSanityCheck()
 
@@ -471,6 +478,59 @@ function AntiTamper:apply(ast, pipeline)
         end
     end
 
+    -- The Roblox engine grid is opt-in (see EngineGrid): it asserts the
+    -- datatype, instance, service and container contracts a healthy client
+    -- guarantees, and skips itself on anything that is not a Roblox client.
+    ]]
+    if engineGrid then
+        code = code .. [[
+    do
+        local _gk_bad = (typeof == nil or game == nil or workspace == nil
+            or Vector3 == nil or CFrame == nil or Color3 == nil
+            or Instance == nil or Enum == nil or vector == nil);
+        if _gk_bad then
+            -- not a Roblox client: nothing to verify, never trap here
+            _gk_bad = false;
+        else
+            if typeof(game) ~= "Instance" or typeof(workspace) ~= "Instance" then _gk_bad = true; end
+            if getmetatable(game) ~= "The metatable is locked" then _gk_bad = true; end
+            if getmetatable(workspace) ~= "The metatable is locked" then _gk_bad = true; end
+            if game.ClassName ~= "DataModel" or workspace.ClassName ~= "Workspace" then _gk_bad = true; end
+            if game.Parent ~= nil then _gk_bad = true; end
+            if typeof(Vector3.new(1, 2, 3)) ~= "Vector3" then _gk_bad = true; end
+            if typeof(CFrame.new(1, 2, 3)) ~= "CFrame" then _gk_bad = true; end
+            if typeof(Color3.fromRGB(12, 34, 56)) ~= "Color3" then _gk_bad = true; end
+            if typeof(Instance.new("Part")) ~= "Instance" then _gk_bad = true; end
+            if typeof(Enum.EasingStyle.Linear) ~= "EnumItem" then _gk_bad = true; end
+            if math.abs(vector.magnitude(Vector3.new(3, 4, 12)) - 13) > 1e-4 then _gk_bad = true; end
+            if vector.dot(Vector3.new(1, 2, 3), Vector3.new(4, -5, 6)) ~= 12 then _gk_bad = true; end
+            local _gk_part = Instance.new("Part");
+            if not _gk_part:IsA("BasePart") then _gk_bad = true; end
+            _gk_part:SetAttribute("_k", 77);
+            if _gk_part:GetAttribute("_k") ~= 77 then _gk_bad = true; end
+            _gk_part:SetAttribute("_k", nil);
+            if _gk_part:GetAttribute("_k") ~= nil then _gk_bad = true; end
+            _gk_part:Destroy();
+            if _gk_part.Parent ~= nil then _gk_bad = true; end
+            if pcall(function() return game:GetService("NonExistentService_991") end) then _gk_bad = true; end
+            local _gk_http = game:GetService("HttpService");
+            local _gk_dec = _gk_http:JSONDecode(_gk_http:JSONEncode({ k = 9, d = { "a", "b" } }));
+            if type(_gk_dec) ~= "table" or _gk_dec.k ~= 9 or _gk_dec.d[2] ~= "b" then _gk_bad = true; end
+            local _gk_guid = _gk_http:GenerateGUID(false);
+            if #_gk_guid ~= 36 or not _gk_guid:match("^%x+%-%x+%-%x+%-%x+%-%x+$") then _gk_bad = true; end
+            local _gk_lp = game:GetService("Players").LocalPlayer;
+            if _gk_lp ~= nil and (type(_gk_lp.Name) ~= "string" or #_gk_lp.Name == 0 or type(_gk_lp.UserId) ~= "number") then _gk_bad = true; end
+        end
+        if _gk_bad then
+            valid = false;
+            err();
+            return;
+        end
+    end
+    ]]
+    end
+
+    code = code .. [[
     -- Per-build integrity canary: the constants come from randomised build
     -- arithmetic, so two builds of the same script never share a check.
     if not (CANARY_CHECK) then

@@ -566,6 +566,119 @@ describe("runPrometheus", () => {
     }
   }, 30000)
 
+  it("verifies the Roblox engine grid: skips outside a client, traps on tampering", async () => {
+    const result = await runPrometheus({
+      source: `return "GRID_PAYLOAD"`,
+      filename: "engine_grid.lua",
+      preset: "Medium",
+      luaVersion: "LuaU",
+      prettyPrint: false,
+      seed: 4711,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const { LuaFactory } = await import("wasmoon")
+
+    // 1) Plain Lua (browser playground / tests): no engine, so the grid is
+    //    skipped and the payload must still run.
+    let factory = new LuaFactory()
+    let engine = await factory.createEngine()
+    try {
+      const value = await engine.doString(result.output)
+      expect(value).toBe("GRID_PAYLOAD")
+    } finally {
+      engine.global.close()
+    }
+
+    // 2) A client-shaped environment (fake engine) where a documented contract
+    //    is broken: the grid must refuse to run the payload.
+    const FAKE_CLIENT = `
+      local LOCK = "The metatable is locked"
+      function ud(name, fields)
+        local store = {}
+        return setmetatable(fields, {
+          __metatable = LOCK,
+          __udname = name,
+          __index = function(t, k)
+            if k == "GetAttribute" then return function(_, key) return store[key] end end
+            if k == "SetAttribute" then return function(_, key, value) store[key] = value end end
+            if k == "IsA" then return function(_, kind) return kind == "BasePart" or kind == t.ClassName end end
+            if k == "Destroy" then return function(self) self.Parent = nil end end
+            if k == "GetService" then
+              return function(_, service)
+                if t._services and t._services[service] then return t._services[service] end
+                error("Unknown service " .. tostring(service), 2)
+              end
+            end
+            return nil
+          end,
+        })
+      end
+      typeof = function(v)
+        local mt = type(v) == "table" and debug.getmetatable(v) or nil
+        if type(mt) == "table" then
+          local n = rawget(mt, "__udname")
+          if n then return n end
+        end
+        return type(v)
+      end
+      Vector3 = { new = function(x, y, z) return ud("Vector3", { X = x or 0, Y = y or 0, Z = z or 0 }) end }
+      CFrame = { new = function() return ud("CFrame", {}) end }
+      Color3 = { fromRGB = function(r, g, b) return ud("Color3", { R = r or 0, G = g or 0, B = b or 0 }) end }
+      Instance = { new = function(kind) return ud("Instance", { ClassName = kind, Parent = nil }) end }
+      Enum = { EasingStyle = { Linear = ud("EnumItem", {}) } }
+      local magnitude, dot = 13, 12
+      vector = {
+        magnitude = function() return magnitude end,
+        dot = function() return dot end,
+      }
+      local services = {}
+      services.HttpService = ud("Instance", {
+        ClassName = "HttpService",
+        JSONEncode = function(_, value) return "encoded" end,
+        JSONDecode = function(_, text)
+          if text == "encoded" then return { k = 9, d = { "a", "b" } } end
+          error("bad json", 2)
+        end,
+        GenerateGUID = function() return "3F2504E0-4F89-11D3-9A0C-0305E82C3301" end,
+      })
+      services.Players = ud("Instance", { ClassName = "Players", LocalPlayer = ud("Instance", { ClassName = "Player", Name = "Tester", UserId = 1234 }) })
+      game = ud("Instance", { ClassName = "DataModel", Parent = nil, _services = services })
+      workspace = ud("Instance", { ClassName = "Workspace", Parent = nil })
+    `
+
+    const runInFake = async (tamper: string) => {
+      const f = new LuaFactory()
+      const e = await f.createEngine()
+      try {
+        await e.doString(FAKE_CLIENT)
+        if (tamper) await e.doString(tamper)
+        try {
+          return { ok: true as const, value: await e.doString(result.output) }
+        } catch (error) {
+          return { ok: false as const, message: String(error) }
+        }
+      } finally {
+        e.global.close()
+      }
+    }
+
+    const healthy = await runInFake("")
+    expect(healthy.ok).toBe(true)
+    if (healthy.ok) expect(healthy.value).toBe("GRID_PAYLOAD")
+
+    for (const tamper of [
+      `vector.dot = function() return 99 end`,
+      `Vector3.new = function() return setmetatable({}, { __metatable = "The metatable is locked" }) end`,
+      `workspace = ud("Instance", { ClassName = "NotAWorkspace" })`,
+    ]) {
+      const tampered = await runInFake(tamper)
+      expect(tampered.ok).toBe(false)
+      if (!tampered.ok) expect(tampered.message).toContain("protect by arka obfuscate :>")
+    }
+  }, 60000)
+
   it("allows disabling watermark when watermark is empty", async () => {
     const code = `return 42`
     const result = await runPrometheus({
