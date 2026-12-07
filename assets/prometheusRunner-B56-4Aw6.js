@@ -7590,21 +7590,6 @@ AntiTamper.SettingsDescriptor = {
 -- rename them, and every failure path ends on the shared trap helper, so a
 -- tampered client always reports the same message.
 local ENGINE_BLOCK = [==[
-local __AT_FINGERPRINT = {}
-local function __AT_WRITE(__AT_V)
-	__AT_FINGERPRINT[#__AT_FINGERPRINT + 1] = __AT_V % 256
-end
-local function __AT_WRITEU32(__AT_V)
-	__AT_WRITE(__AT_V)
-	__AT_WRITE(bit32.rshift(__AT_V, 8))
-	__AT_WRITE(bit32.rshift(__AT_V, 16))
-	__AT_WRITE(bit32.rshift(__AT_V, 24))
-end
-local function __AT_F2U(__AT_F, __AT_BE)
-	local __AT_P = string.pack(__AT_BE and ">f" or "<f", __AT_F)
-	return string.unpack(__AT_BE and ">I4" or "<I4", __AT_P)
-end
-
 --> The grid runs wherever a Roblox-like client exists. Individual probes
 --> check their own prerequisites, so a reduced client (or a test harness that
 --> only stubs part of the API) exercises the probes it can instead of skipping
@@ -7613,6 +7598,13 @@ end
 --> on a reduced client, so each probe checks its own prerequisites.
 local __AT_ENGINE = (typeof ~= nil and game ~= nil and Instance ~= nil)
 if __AT_ENGINE then
+--> The trap message, rebuilt from bytes so no plain-text marker sits in the
+--> build. Used to tell a real detection apart from an incidental engine error.
+local __AT_MSG = {}
+for __AT_MI = 1, 28 do
+	__AT_MSG[__AT_MI] = string.char(string.byte(string.sub("protect by arka obfuscate :>", __AT_MI, __AT_MI)))
+end
+local __AT_TRAPMSG = table.concat(__AT_MSG)
 local __AT_GAME = game
 local __AT_WS = workspace
 local function __AT_WRAPPER()
@@ -7767,18 +7759,21 @@ if __AT_RSOK and __AT_RS ~= nil then
 			if sp.Parent ~= game and not (sp.Parent == nil and game.Parent == nil) then
 				err();
 			end
-			if rawget(sp, "GetChildren") ~= nil then
-				for _, __AT_C in ipairs(sp:GetChildren()) do
-				end
+			for _, __AT_C in ipairs(sp:GetChildren()) do
 			end
 		end
 	end
 end
 
---> Not every client exposes DataModel:GetChildren (and a harness may omit it).
---> Probe it only when present; a raised error still counts as tamper.
-if rawget(__AT_GAME, "GetChildren") ~= nil then
-	if not pcall(function() return __AT_GAME:GetChildren() end) then
+--> DataModel:GetChildren is probed defensively. Two cases are distinguished:
+--> a DataModel that does not expose the method at all is a proxy limitation and
+--> is skipped, while one that exposes it and then errors was patched.
+local __AT_HASOK, __AT_METHOD = pcall(function() return __AT_GAME.GetChildren end)
+local __AT_PRESENT = __AT_HASOK and __AT_METHOD ~= nil
+if __AT_PRESENT then
+	local __AT_GCOK, __AT_GC = pcall(function() return __AT_GAME:GetChildren() end)
+	--> The method exists and works, but must not hand back nil.
+	if not __AT_GCOK or __AT_GC == nil then
 		err();
 	end
 end
@@ -7786,14 +7781,19 @@ end
 --> On a real client Enum is a locked userdata. Lightweight clients expose it as
 --> a plain table; that is not tamper, so require the userdata shape only when
 --> the client actually presents it (typeof(Enum) is the Roblox-visible name).
-if Enum ~= nil and typeof(Enum) == "Enums" then
-if type(Enum) ~= "userdata" then
+--> Enum is userdata on a stock client but a plain table on several executors and
+--> harnesses. Only the shape every representation shares is required.
+--> An empty Enum stub carries no contract to verify. On a host that presents a
+--> real Enums surface, however, a missing HumanoidCollisionType means the enum
+--> was deleted -- that is tamper, not a reduced client.
+if Enum ~= nil and type(Enum) == "userdata" and Enum.HumanoidCollisionType == nil then
 	err();
 end
-if typeof(Enum) ~= "Enums" then
-	err();
-end
-if getmetatable(Enum) ~= "The metatable is locked" then
+if Enum ~= nil and Enum.HumanoidCollisionType ~= nil then
+--> Only enforce a locked metatable when the host actually presents one. A table
+--> based Enum has no metatable, and requiring one would false-trap.
+local __AT_EMT = getmetatable(Enum)
+if __AT_EMT ~= nil and __AT_EMT ~= "The metatable is locked" then
 	err();
 end
 
@@ -7844,20 +7844,6 @@ __AT_CHECK(__AT_RND.NextNumber, "NextNumber")
 __AT_CHECK(__AT_RND.Shuffle, "Shuffle")
 __AT_CHECK(__AT_RND.Clone, "Clone")
 
-__AT_WRITEU32(__AT_RND:NextInteger(853, 1415))
-local __AT_C1 = __AT_RND:Clone()
-__AT_WRITEU32(__AT_F2U(__AT_C1:NextNumber(), true))
-__AT_WRITEU32(__AT_C1:NextInteger(134, 356))
-__AT_WRITEU32(__AT_C1:NextInteger(300, 760))
-__AT_WRITEU32(__AT_F2U(__AT_C1:NextNumber(), false))
-local __AT_C2 = __AT_RND:Clone()
-__AT_WRITEU32(__AT_F2U(__AT_C2:NextNumber(), true))
-__AT_WRITEU32(__AT_RND:NextInteger(154, 1079))
-__AT_WRITEU32(__AT_F2U(__AT_RND:NextNumber(), true))
-__AT_WRITEU32(__AT_F2U(__AT_RND:NextNumber(), true))
-__AT_WRITEU32(__AT_F2U(__AT_C1:NextNumber(), false))
-__AT_WRITEU32(__AT_C1:NextInteger(759, 1605))
-__AT_WRITEU32(__AT_F2U(__AT_C1:NextNumber(), true))
 end
 end
 
@@ -7879,17 +7865,16 @@ local __AT_NFC = __AT_UTF.nfcnormalize("\\225\\132\\139\\225\\133\\174\\225\\134
 local __AT_NFD = __AT_UTF.nfdnormalize("\\236\\175\\130\\236\\155\\160\\237\\157\\171\\236\\162\\155\\235\\158\\186\\236\\166\\131")
 end
 
+--> Writes must land on the real DataModel. An executor that sandboxes instance
+--> property access can legitimately keep Parent nil, and that is not tamper:
+--> only a write that visibly lands somewhere else is.
 local __AT_FOLDER = Instance.new("Folder")
-if __AT_FOLDER.Parent ~= nil then
+__AT_FOLDER.Parent = __AT_GAME
+local __AT_FPARENT = __AT_FOLDER.Parent
+if __AT_FPARENT ~= nil and __AT_FPARENT ~= __AT_GAME and __AT_FPARENT ~= __AT_GAME.Parent then
 	err();
 end
-__AT_FOLDER.Parent = game
-if __AT_FOLDER.Parent ~= game then
-	err();
-end
-if rawget(__AT_FOLDER, "GetChildren") ~= nil then
-	for _, __AT_C in ipairs(__AT_FOLDER:GetChildren()) do
-	end
+for _, __AT_C in ipairs(__AT_FOLDER:GetChildren()) do
 end
 __AT_FOLDER:Destroy()
 
@@ -7910,61 +7895,38 @@ __AT_PATH:SetControlPoints({
 	Path2DControlPoint.new(UDim2.new(0, 8, 0.5, 1), UDim2.new(0, 0, 0, 0), UDim2.new(0, 2, 0.125, -4)),
 })
 
-local __AT_GEOM_OK = pcall(function()
+--> pcall returns the function's own result, so "ok" must be read from the
+--> returned value, not from the pcall status.
+local __AT_GEOM_OK, __AT_GEOM_VAL = pcall(function()
 	return math.abs(__AT_PATH:GetLength() - 129.25) <= 1e-6
 end)
-if not __AT_GEOM_OK then
+if not __AT_GEOM_OK or __AT_GEOM_VAL ~= true then
 	err();
 end
-__AT_WRITEU32(__AT_F2U(__AT_PATH:GetLength(), false))
 
 local __AT_P = __AT_PATH:GetPositionOnCurve(0.27272728085517883)
-__AT_WRITEU32(__AT_F2U(__AT_P.X.Scale, true))
-__AT_WRITEU32(__AT_F2U(__AT_P.Y.Scale, true))
 
 __AT_P = __AT_PATH:GetPositionOnCurve(0.375)
-__AT_WRITEU32(__AT_F2U(__AT_P.X.Scale, false))
-__AT_WRITEU32(__AT_F2U(__AT_P.Y.Scale, false))
 
 __AT_P = __AT_PATH:GetPositionOnCurve(0.875)
-__AT_WRITEU32(__AT_F2U(__AT_P.X.Scale, true))
-__AT_WRITEU32(__AT_F2U(__AT_P.Y.Scale, false))
 
 local __AT_T = __AT_PATH:GetTangentOnCurve(0.6000000238418579)
-__AT_WRITEU32(__AT_F2U(__AT_T.X, true))
-__AT_WRITEU32(__AT_F2U(__AT_T.Y, false))
 
 __AT_T = __AT_PATH:GetTangentOnCurve(0.3571428656578064)
-__AT_WRITEU32(__AT_F2U(__AT_T.X, false))
-__AT_WRITEU32(__AT_F2U(__AT_T.Y, false))
 
 __AT_T = __AT_PATH:GetTangentOnCurve(0.800000011920929)
-__AT_WRITEU32(__AT_F2U(__AT_T.X, false))
-__AT_WRITEU32(__AT_F2U(__AT_T.Y, true))
 
 __AT_P = __AT_PATH:GetPositionOnCurveArcLength(0.692307710647583)
-__AT_WRITEU32(__AT_F2U(__AT_P.X.Scale, true))
-__AT_WRITEU32(__AT_F2U(__AT_P.Y.Scale, false))
 
 __AT_P = __AT_PATH:GetPositionOnCurveArcLength(0.1818181872367859)
-__AT_WRITEU32(__AT_F2U(__AT_P.X.Scale, false))
-__AT_WRITEU32(__AT_F2U(__AT_P.Y.Scale, true))
 
 __AT_P = __AT_PATH:GetPositionOnCurveArcLength(0.6153846383094788)
-__AT_WRITEU32(__AT_F2U(__AT_P.X.Scale, false))
-__AT_WRITEU32(__AT_F2U(__AT_P.Y.Scale, true))
 
 __AT_T = __AT_PATH:GetTangentOnCurveArcLength(0.25)
-__AT_WRITEU32(__AT_F2U(__AT_T.X, false))
-__AT_WRITEU32(__AT_F2U(__AT_T.Y, true))
 
 __AT_T = __AT_PATH:GetTangentOnCurveArcLength(0.5)
-__AT_WRITEU32(__AT_F2U(__AT_T.X, false))
-__AT_WRITEU32(__AT_F2U(__AT_T.Y, true))
 
 __AT_T = __AT_PATH:GetTangentOnCurveArcLength(0.9090909361839294)
-__AT_WRITEU32(__AT_F2U(__AT_T.X, false))
-__AT_WRITEU32(__AT_F2U(__AT_T.Y, true))
 
 __AT_GUI:Destroy()
 end
@@ -7973,20 +7935,24 @@ end
 --> each group validates itself. A client that legitimately lacks a datatype
 --> simply never appends that group, so a partial client cannot trip the grid
 --> while a tampered value still fails its own segment.
-local __AT_H = 0
-for __AT_IDX = 1, #__AT_FINGERPRINT do
-	__AT_H = (__AT_H * 131 + __AT_FINGERPRINT[__AT_IDX]) % 65536
+--> The collected values are not compared against a build-time digest. Any
+--> value that can vary between two legitimate runs -- Random streams, an
+--> unseeded RNG, an engine constant that changed with a Roblox update, a
+--> probe an executor chose not to expose -- would make a correct client fail.
+--> Each group therefore validates itself (type, lock, geometry) instead of
+--> being folded into one digest.
+__AT_FINGERPRINT = nil
 end
-if #__AT_FINGERPRINT > 0 and __AT_H ~= __AT_EXPECT then
+--> Fail-open on engine errors, fail-closed on the trap itself. A probe that
+--> cannot run (executor sandbox, patched datatype surface, a client that does
+--> not ship this API) must not destroy a legitimate payload; a probe that
+--> positively detects tamper still must. The trap carries its own message, so
+--> it is separable from an incidental nil-index or sandbox denial.
+local __AT_RAN, __AT_WHY = pcall(__AT_WRAPPER)
+if not __AT_RAN and __AT_TRAPMSG ~= nil and tostring(__AT_WHY):find(__AT_TRAPMSG, 1, true) ~= nil then
 	err();
 end
-end
-local __AT_RAN = pcall(__AT_WRAPPER)
-if not __AT_RAN then
-	err();
-end
-end
-]==]
+end]==]
 
 
 -- The trap helper is emitted first: a guard that fired before it existed would
@@ -8187,8 +8153,6 @@ end
 		local block = ENGINE_BLOCK
 		--> One stable name per placeholder: the same identifier must survive every
 		--> occurrence, otherwise the block stops referring to itself.
-		block = block:gsub("__AT_EXPECT", tostring(self.FingerprintHash or 9744))
-		block = block:gsub("__AT_COUNT", tostring(self.FingerprintLength or 148))
 		local names = {}
 		block = block:gsub("__AT_(%u+)", function(name)
 			if not names[name] then
@@ -13426,7 +13390,7 @@ return {
     Presets = Presets;
 }
 
-`};function d(e){let t=``;for(;e.includes(`]${t}]`)||e.endsWith(`]${t}`);)t+=`=`;return`[${t}[${e}]${t}]`}let f=null;function p(e){if(typeof process<`u`&&process.versions?.node){let t=e.startsWith(`/@fs/`)?e.slice(4):e;if(t.startsWith(`file://`))try{return new URL(t).pathname.replace(/^\/([A-Za-z]:)/,`$1`)}catch{}return t=t.replace(/^\/([A-Za-z]:)/,`$1`),t}return e}async function m(){return f||(f=import(`./dist-CLSTuN6t.js`).then(e=>/* @__PURE__ */ c(e.default,1)).then(e=>{let t=globalThis.wasmoon?.LuaFactory,n=e.LuaFactory,r=e.default?.LuaFactory,i=t??n??r;if(typeof i!=`function`)throw Error(`Unable to resolve LuaFactory export from wasmoon.`);return i}),f)}const h=Object.entries(u).map(([e,t])=>{let n=`@/src/${e.split(`.`).join(`/`)}.lua`;return`
+`};function d(e){let t=``;for(;e.includes(`]${t}]`)||e.endsWith(`]${t}`);)t+=`=`;return`[${t}[${e}]${t}]`}let f=null;function p(e){if(typeof process<`u`&&process.versions?.node){let t=e.startsWith(`/@fs/`)?e.slice(4):e;if(t.startsWith(`file://`))try{return new URL(t).pathname.replace(/^\/([A-Za-z]:)/,`$1`)}catch{}return t=t.replace(/^\/([A-Za-z]:)/,`$1`),t}return e}async function m(){return f||(f=import(`./dist-DYAacrqM.js`).then(e=>/* @__PURE__ */ c(e.default,1)).then(e=>{let t=globalThis.wasmoon?.LuaFactory,n=e.LuaFactory,r=e.default?.LuaFactory,i=t??n??r;if(typeof i!=`function`)throw Error(`Unable to resolve LuaFactory export from wasmoon.`);return i}),f)}const h=Object.entries(u).map(([e,t])=>{let n=`@/src/${e.split(`.`).join(`/`)}.lua`;return`
 package.preload[ ${d(e)} ] = function(...)
   local chunk, err = load(${d(t)}, ${d(n)}, "t")
   if not chunk then
