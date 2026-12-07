@@ -48,10 +48,12 @@ Currently, Prometheus supports:
 
 Try the browser version first:
 
-
-<a href="https://prometheus-lua.github.io/Prometheus/">
+<a href="https://kensimart2.github.io/Modified-promtheus-obfuscate-/">
   <img src="https://img.shields.io/badge/Playground-Try%20Out-0F766E?style=for-the-badge&logo=github&logoColor=white" alt="Open Prometheus Playground" />
 </a>
+
+> This fork is deployed with GitHub Pages from the `gh-pages` branch.
+> If the link above reports 404, enable it once under **Settings → Pages → Deploy from a branch → `gh-pages` / (root)**.
 
 ### Install CLI (Linux/macOS)
 
