@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 concurrency:
   group: pages
@@ -15,6 +17,9 @@ concurrency:
 jobs:
   build-and-publish:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy-actions.outputs.page_url }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -29,6 +34,9 @@ jobs:
         run: npm run build
       - name: Add .nojekyll (keep hashed asset names)
         run: touch web/dist/.nojekyll
+
+      # Path 1: repository uses "Deploy from a branch" -> pushing to gh-pages
+      # publishes the site.
       - name: Publish to gh-pages branch
         uses: peaceiris/actions-gh-pages@v4
         with:
@@ -38,3 +46,22 @@ jobs:
           user_name: github-actions[bot]
           user_email: github-actions[bot]@users.noreply.github.com
           commit_message: "deploy: ${{ github.sha }}"
+
+      # Path 2: repository uses "GitHub Actions" as the Pages source. These
+      # steps are no-ops unless Pages is configured for the Actions source, so
+      # the workflow succeeds either way.
+      - name: Configure Pages
+        id: configure-pages
+        continue-on-error: true
+        uses: actions/configure-pages@v5
+      - name: Upload Pages artifact
+        if: steps.configure-pages.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+      - name: Deploy with the Pages API
+        id: deploy-actions
+        if: steps.configure-pages.outcome == 'success'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
