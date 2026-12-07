@@ -127,6 +127,8 @@ return {
 					-- Only probes that are guaranteed to hold on every Roblox
 					-- executor, so the payload never self-destructs there.
 					ExecutorSafe = true,
+					-- Full Roblox engine contract grid.
+					EngineGrid = true,
 				},
 			},
 			{ Name = "Vmify", Settings = {} },
