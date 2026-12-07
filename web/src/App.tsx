@@ -124,7 +124,7 @@ export default function App() {
   const [luaVersion, setLuaVersion] = useState<LuaVersion>("LuaU")
   const [prettyPrint, setPrettyPrint] = useState(false)
   const [seed, setSeed] = useState(createSeed)
-  const [watermark, setWatermark] = useState("ARKA\nON\nTOP!")
+  const [watermark, setWatermark] = useState("")
   const [watermarkEnabled, setWatermarkEnabled] = useState(true)
   const [logs, setLogs] = useState<PrometheusLog[]>([])
   const [activeJob, setActiveJob] = useState<ActiveJob>("idle")
@@ -620,7 +620,7 @@ export default function App() {
               <Input
                 id="watermark-input"
                 type="text"
-                placeholder="ARKA ON TOP!"
+                placeholder="optional watermark"
                 value={watermark}
                 disabled={isBusy || !watermarkEnabled}
                 onChange={(event) => setWatermark(event.target.value)}

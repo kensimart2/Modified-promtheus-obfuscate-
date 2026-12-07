@@ -18,6 +18,7 @@ local registerModule = require("prometheus.compiler.register");
 local upvalueModule = require("prometheus.compiler.upvalue");
 local emitModule = require("prometheus.compiler.emit");
 local compileCoreModule = require("prometheus.compiler.compile_core");
+local Disguise = require("prometheus.compiler.disguise");
 
 local Compiler = {};
 
@@ -96,6 +97,23 @@ function Compiler:compile(ast)
     self.registerUsageStack = {};
 
     self.upvalsProxyLenReturn = math.random(-2^22, 2^22);
+
+    -- Per-build disguise state. Everything below is derived from a private RNG
+    -- so the emitted layout differs on every build, independently of the
+    -- global math.random stream used by the other steps.
+    local buildSeed = math.random(1, 2^30);
+    local nextRandom = (function(seed)
+        local state = seed % 2147483647;
+        if state == 0 then state = 1; end
+        return function(limit)
+            state = (state * 48271) % 2147483647;
+            if not limit then return state end;
+            return (state % limit) + 1;
+        end;
+    end)(buildSeed);
+    self.buildSeed = buildSeed;
+    self.nextBuildRandom = nextRandom;
+    self.offsetPool = Disguise.offsetPool(nextRandom);
 
     local newGlobalScope = Scope:newGlobal();
     local psc = Scope:new(newGlobalScope, nil);

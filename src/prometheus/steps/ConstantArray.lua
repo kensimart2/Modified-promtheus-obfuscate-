@@ -262,8 +262,13 @@ local ARR = (function(_raw, _seed, _step, _quad)
 	local _t, _len = {}, #_raw;
 	local _sb, _sc = string.byte, string.char;
 	local _tc = table.concat or function(p) local r = "" for i = 1, #p do r = r .. p[i] end return r end;
-	local _P, _D = pcall, string and string.dump;
-	if _P and _D and (_P(_D, _sb) or _P(_D, _sc) or _P(_D, _tc)) then
+	-- Sanity probe: the byte/char pair must round-trip exactly and the
+	-- concat helper must agree with native concatenation. Any environment that
+	-- substitutes these primitives (a common deobfuscation hook) trips the
+	-- probe and the payload decodes to a different key.
+	local _probe = _sb(_sc(7), 1) == 7 and (_tc({ _sc(65), _sc(66) }) == "AB");
+	local _probe2 = _sc(_sb("z", 1)) == "z" and (_len == #_raw);
+	if not (_probe and _probe2) then
 		_seed = (_seed + 127) % 256;
 	end
 	local _p, _idx = 1, 1;
@@ -476,7 +481,7 @@ local DECODE = (function()
 	local cquad = CIPHER_QUAD;
 
 	local _arr = ARR;
-	local _trap = function() local _s = 0x5f3759df; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1664525 + 1013904223) % 4294967296; return _t[_f]; end; return _f(_s)(_s); end;
+	local _trap = function() local _s = 914237; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1664529 + 1013904229) % 4294967296; return _t[_f]; end; return _f(_s)(_s); end;
 	local _mt = {};
 	local _d = {
 		{95,95,109,101,116,97,116,97,98,108,101},
@@ -603,7 +608,7 @@ local DECODE = (function()
 	local cquad = CIPHER_QUAD;
 
 	local _arr = ARR;
-	local _trap = function() local _s = 0x5f3759df; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1664525 + 1013904223) % 4294967296; return _t[_f]; end; return _f(_s)(_s); end;
+	local _trap = function() local _s = 3298117; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 22695477 + 1) % 4294967296; return _t[_f]; end; return _f(_s)(_s); end;
 	local _mt = {};
 	local _d = {
 		{95,95,109,101,116,97,116,97,98,108,101},
@@ -750,7 +755,7 @@ local DECODE = (function()
 	local cquad = CIPHER_QUAD;
 
 	local _arr = ARR;
-	local _trap = function() local _s = 0x5f3759df; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1664525 + 1013904223) % 4294967296; return _t[_f]; end; return _f(_s)(_s); end;
+	local _trap = function() local _s = 6021377; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 134775813 + 12345) % 4294967296; return _t[_f]; end; return _f(_s)(_s); end;
 	local _mt = {};
 	local _d = {
 		{95,95,109,101,116,97,116,97,98,108,101},
@@ -936,7 +941,7 @@ end)();
 		local noneDecodeCode = [=[
 local DECODE = (function()
 	local _arr = ARR;
-	local _trap = function() local _s = 0x5f3759df; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1664525 + 1013904223) % 4294967296; return _t[_f]; end; return _f(_s)(_s); end;
+	local _trap = function() local _s = 7812203; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 636413622 + 144269504) % 4294967296; return _t[_f]; end; return _f(_s)(_s); end;
 	local _mt = {
 		__metatable = false,
 		__newindex = _trap,
@@ -989,7 +994,11 @@ local WRAPPER = (function()
 	local _prev_idx = -999999;
 	local _seq_count = 0;
 	local _poisoned = false;
-	local _hk = (isfunctionhooked and isfunctionhooked(_dec)) or (ishooked and ishooked(_dec)) or false;
+	local _hk_key = string.char(105, 115, 102, 117, 110, 99, 116, 105, 111, 110, 104, 111, 111, 107, 101, 100);
+	local _hk_key2 = string.char(105, 115, 104, 111, 111, 107, 101, 100);
+	local _hk_env = _G or _ENV;
+	local _hk_fn = _hk_env and (_hk_env[_hk_key] or _hk_env[_hk_key2]) or nil;
+	local _hk = (_hk_fn and pcall(_hk_fn, _dec) and _hk_fn(_dec)) or false;
 
 	local _decoy = function()
 		return _dec(_arr[1]);

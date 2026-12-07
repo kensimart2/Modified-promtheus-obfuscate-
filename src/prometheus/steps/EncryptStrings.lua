@@ -172,7 +172,7 @@ do
 	end
 
 	local realStrings = {};
-	local _s_trap = function() local _s = 0x1a2b3c4d; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1664525 + 1013904223) % 4294967296; return _t[_f]; end; return _f(_s)(_s); end;
+	local _s_trap = function() local _s = 1948512211; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1103521049 + 2085433313) % 4294967296; return _t[_f]; end; return _f(_s)(_s); end;
 	local _decoy_registry = { "\083\101\114\118\105\099\101\080\114\111\120\121", "\065\117\116\104\084\111\107\101\110", "\071\101\116\083\101\114\118\105\099\101" };
 	local _strings_mt = {};
 	local _mt_keys = {

@@ -232,7 +232,12 @@ return function(Compiler)
             end
         end
 
-        local K_POOL = { 17, 31, 67, 127 };
+        -- Per-build dispatch constants: derived from the build seed instead of
+        -- a fixed table, so identical inputs no longer produce identical pools.
+        local K_POOL = self:kPool();
+        local function kPick()
+            return K_POOL[math.random(1, #K_POOL)];
+        end
 
         for i, block in ipairs(self.blocks) do
             local id = block.id;
@@ -305,7 +310,7 @@ return function(Compiler)
 
             -- Opaque predicate injection rate (balanced AST confusion and compactness)
             if #blockstats > 1 and math.random() < 0.16 then
-                local k = K_POOL[math.random(1, #K_POOL)];
+                local k = kPick();
                 local invVariant = math.random(1, 16);
                 local deadCond;
 
@@ -626,13 +631,13 @@ return function(Compiler)
                 elseif variant == 4 then
                     return Ast.GreaterThanOrEqualsExpression(self:obfuscateBlockId(bound - 1), posExpr);
                 elseif variant == 5 then
-                    local offset = K_POOL[math.random(1, #K_POOL)];
+                    local offset = kPick();
                     return Ast.LessThanExpression(
                         Ast.AddExpression(posExpr, Ast.NumberExpression(offset)),
                         Ast.AddExpression(boundExpr, Ast.NumberExpression(offset))
                     );
                 else
-                    local offset = K_POOL[math.random(1, #K_POOL)];
+                    local offset = kPick();
                     return Ast.GreaterThanExpression(
                         Ast.AddExpression(boundExpr, Ast.NumberExpression(offset)),
                         Ast.AddExpression(posExpr, Ast.NumberExpression(offset))
@@ -719,14 +724,14 @@ return function(Compiler)
                 condition = Ast.GreaterThanExpression(self:pos(ifScope), self:obfuscateBlockId(bound));
                 trueBlock, falseBlock = rBlock, lBlock;
             elseif condStyle == 6 then
-                local offset = K_POOL[math.random(1, #K_POOL)];
+                local offset = kPick();
                 condition = Ast.LessThanExpression(
                     Ast.AddExpression(self:pos(ifScope), Ast.NumberExpression(offset)),
                     Ast.AddExpression(self:obfuscateBlockId(bound), Ast.NumberExpression(offset))
                 );
                 trueBlock, falseBlock = lBlock, rBlock;
             else
-                local offset = K_POOL[math.random(1, #K_POOL)];
+                local offset = kPick();
                 condition = Ast.GreaterThanExpression(
                     Ast.AddExpression(self:obfuscateBlockId(bound), Ast.NumberExpression(offset)),
                     Ast.AddExpression(self:pos(ifScope), Ast.NumberExpression(offset))

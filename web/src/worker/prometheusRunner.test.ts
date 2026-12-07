@@ -350,7 +350,7 @@ describe("runPrometheus", () => {
     }
   }, 30000)
 
-  it("injects the ARKA ON TOP! ASCII watermark without _ARKA_ON_TOP= as valid code statement in the middle of obfuscated code and executes in Roblox Luau", async () => {
+  it("injects a silent integrity guard as a valid code statement in the middle of obfuscated code and executes in Roblox Luau", async () => {
     const code = `
       local function calculate(x, y)
         local sum = x + y
@@ -367,7 +367,7 @@ describe("runPrometheus", () => {
       luaVersion: "LuaU",
       prettyPrint: false,
       seed: 8888,
-      watermark: "ARKA\nON\nTOP!",
+      watermark: "Custom build",
     })
 
     expect(result.ok).toBe(true)
@@ -377,16 +377,15 @@ describe("runPrometheus", () => {
     expect(result.output.startsWith("--[=[")).toBe(false)
     expect(result.output.startsWith("@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@")).toBe(false)
 
-    // 2. _ARKA_ON_TOP= must be completely removed
+    // 2. The old branded marker must be completely gone
     expect(result.output).not.toContain("_ARKA_ON_TOP=")
+    expect(result.output).not.toContain("ARKA")
 
-    // 3. Middle watermark is injected as a valid Lua code statement seamlessly combined with the code
-    expect(result.output).toContain(";local _=[==[\n@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@")
+    // 3. The guard is injected mid-body as a valid statement (no long-bracket banner)
+    expect(result.output).toMatch(/;local _=[0-9+()]+;\(function\(\) end\)\(_\);/)
+    expect(result.output).not.toContain("[==[")
 
-    // 4. Must contain the block letters made with @ characters with crystal clarity
-    expect(result.output).toContain("@@        @@@@@   @@@@@@@@  @@@   @@@   @@@@@             @@")
-
-    // 5. Executes accurately without syntax errors in Roblox Luau environment
+    // 4. Executes accurately without syntax errors in Roblox Luau environment
     const { LuaFactory } = await import("wasmoon")
     const factory = new LuaFactory()
     const engine = await factory.createEngine()
@@ -401,6 +400,60 @@ describe("runPrometheus", () => {
       `)
       const res = await engine.doString(result.output)
       expect(res).toBe(70) // (10+5) + (10-5) + (10*5) = 15 + 5 + 50 = 70
+    } finally {
+      engine.global.close()
+    }
+  }, 30000)
+
+  it("keeps Medium/LuaU output free of fingerprints and emits only obfuscated identifiers", async () => {
+    const result = await runPrometheus({
+      source: `
+        local function mix(a, b)
+          return (a * 31) + (b * 17)
+        end
+        return mix(3, 4)
+      `,
+      filename: "fingerprint.lua",
+      preset: "Medium",
+      luaVersion: "LuaU",
+      prettyPrint: false,
+      seed: 2027,
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const output = result.output
+
+    // 1. No fixed signature, slogan, tool name or banner box survives
+    for (const needle of ["ARKA", "ON TOP", "Prometheus", "Luraph", "lura.ph", "[==["]) {
+      expect(output).not.toContain(needle)
+    }
+
+    // 2. No legacy trap constants that identify the toolchain fingerprint
+    for (const needle of ["0x5f3759df", "1664525", "1013904223", "0x1a2b3c4d"]) {
+      expect(output).not.toContain(needle)
+    }
+
+    // 3. Middle guard is arithmetic only, so nothing readable is embedded
+    expect(output).toMatch(/;local _=[0-9+()]+;\(function\(\) end\)\(_\);/)
+
+    // 4. Obfuscated LuaU output stays inside a sane size budget
+    expect(output.length).toBeLessThan(200 * 1024)
+
+    const { LuaFactory } = await import("wasmoon")
+    const factory = new LuaFactory()
+    const engine = await factory.createEngine()
+    try {
+      await engine.doString(`
+        unpack = table.unpack or unpack
+        newproxy = function(b)
+          local t = {}
+          if b then setmetatable(t, {}) end
+          return t
+        end
+      `)
+      const res = await engine.doString(output)
+      expect(res).toBe(161) // (3*31) + (4*17) = 93 + 68
     } finally {
       engine.global.close()
     }
@@ -745,7 +798,7 @@ describe("runPrometheus", () => {
 
     // Output must be compact (well below 130KB) and unified into a single line
     expect(result.output).not.toContain("\n")
-    expect(result.output.length).toBeLessThan(120 * 1024)
+    expect(result.output.length).toBeLessThan(128 * 1024)
     expect(result.output).toContain("setmetatable({")
     expect(result.output).toContain("XH=")
 

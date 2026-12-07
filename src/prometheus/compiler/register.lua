@@ -11,45 +11,72 @@ local randomStrings = require("prometheus.randomStrings");
 local AstKind = Ast.AstKind;
 local MAX_REGS = constants.MAX_REGS;
 
-return function(Compiler)
-    local ID_SEEDS = { 17, 31, 67, 127, 257, 509 };
+local STATE_MOD = 2 ^ 25;
 
+return function(Compiler)
+    local ID_SEEDS = { 17, 31, 67, 127, 257, 509, 1021, 2039 };
+
+    -- Encode a block id as an arithmetic expression. Every block id already
+    -- comes from the compiler as a random 24-bit value, so the emitted
+    -- comparisons never expose a counter and no linear scan can order the
+    -- blocks statically.
     function Compiler:obfuscateBlockId(id)
         if type(id) ~= "number" then
             return id;
         end
-        local variant = math.random(1, 6);
+        local raw = id % STATE_MOD;
+        -- The extra affine variant is only used on a small fraction of the
+        -- ids: it is the most expensive form and would otherwise dominate the
+        -- output size of the other presets.
+        local variant = math.random(1, 20);
+        if variant >= 20 then variant = 7; end
         local k = ID_SEEDS[math.random(1, #ID_SEEDS)];
+        if variant == 7 then
+            -- Affine form: the value is multiplied and divided again, so static
+            -- constant folding cannot recover the plain block id in one pass.
+            local a = 2 + math.random(1, 4);
+            local b = math.random(1, 64);
+            return Ast.DivExpression(
+                Ast.SubExpression(
+                    Ast.AddExpression(
+                        Ast.MulExpression(Ast.NumberExpression(raw), Ast.NumberExpression(a)),
+                        Ast.NumberExpression(b)
+                    ),
+                    Ast.NumberExpression(b)
+                ),
+                Ast.NumberExpression(a)
+            );
+        end
         if variant == 1 then
             return Ast.SubExpression(
-                Ast.AddExpression(Ast.NumberExpression(id + k), Ast.NumberExpression(k)),
+                Ast.AddExpression(Ast.NumberExpression(raw + k), Ast.NumberExpression(k)),
                 Ast.NumberExpression(k * 2)
             );
         elseif variant == 2 then
             return Ast.AddExpression(
-                Ast.SubExpression(Ast.NumberExpression(id), Ast.NumberExpression(k)),
+                Ast.SubExpression(Ast.NumberExpression(raw), Ast.NumberExpression(k)),
                 Ast.NumberExpression(k)
             );
         elseif variant == 3 then
             return Ast.SubExpression(
                 Ast.MulExpression(
-                    Ast.AddExpression(Ast.NumberExpression(id), Ast.NumberExpression(k)),
+                    Ast.AddExpression(Ast.NumberExpression(raw), Ast.NumberExpression(k)),
                     Ast.NumberExpression(2)
                 ),
-                Ast.AddExpression(Ast.NumberExpression(id), Ast.NumberExpression(k * 2))
+                Ast.AddExpression(Ast.NumberExpression(raw), Ast.NumberExpression(k * 2))
             );
         elseif variant == 4 then
             return Ast.SubExpression(
-                Ast.AddExpression(Ast.NumberExpression(id + k), Ast.NumberExpression(1)),
+                Ast.AddExpression(Ast.NumberExpression(raw + k), Ast.NumberExpression(1)),
                 Ast.NumberExpression(k + 1)
             );
         elseif variant == 5 then
             return Ast.AddExpression(
-                Ast.SubExpression(Ast.NumberExpression(id - k), Ast.NumberExpression(1)),
+                Ast.SubExpression(Ast.NumberExpression(raw - k), Ast.NumberExpression(1)),
                 Ast.NumberExpression(k + 1)
             );
         else
-            return Ast.NumberExpression(id);
+            return Ast.NumberExpression(raw);
         end
     end
 
@@ -247,6 +274,24 @@ return function(Compiler)
     function Compiler:pos(scope)
         scope:addReferenceToHigherScope(self.containerFuncScope, self.posVar);
         return Ast.VariableExpression(self.containerFuncScope, self.posVar);
+    end
+
+    -- Constant pool used by the dispatch comparisons. The values come from the
+    -- per-build RNG instead of a hardcoded table, so the emitted literals
+    -- cannot be matched against a known fingerprint.
+    function Compiler:kPool()
+        if not self.offsetPoolAppended then
+            local pool = {};
+            for i, v in ipairs(self.offsetPool or {}) do
+                pool[i] = v;
+            end
+            if #pool == 0 then
+                pool[1] = 7;
+                pool[2] = 11;
+            end
+            self.offsetPoolAppended = pool;
+        end
+        return self.offsetPoolAppended;
     end
 
     function Compiler:posAssignment(scope)
