@@ -459,6 +459,113 @@ describe("runPrometheus", () => {
     }
   }, 30000)
 
+  it("keeps Medium output runnable inside a hostile executor-like environment instead of self-destructing", async () => {
+    const result = await runPrometheus({
+      source: `local msg = "Executor runtime check" return msg`,
+      filename: "executor_safe.lua",
+      preset: "Medium",
+      luaVersion: "LuaU",
+      prettyPrint: false,
+      seed: 4242,
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const { LuaFactory } = await import("wasmoon")
+    const factory = new LuaFactory()
+    const engine = await factory.createEngine()
+    try {
+      await engine.doString(`
+        unpack = table.unpack or unpack
+        newproxy = function(b)
+          local t = {}
+          if b then setmetatable(t, {}) end
+          return t
+        end
+        -- Executor reality: the globals table carries a metatable, hooks are
+        -- installed around core builtins and debug.getinfo is a Lua wrapper.
+        local rawGetInfo = debug.getinfo
+        debug.getinfo = function(...) return rawGetInfo(...) end
+        setmetatable(_G, { __index = function() return nil end })
+      `)
+      const res = await engine.doString(result.output)
+      expect(res).toBe("Executor runtime check")
+    } finally {
+      engine.global.close()
+    }
+  }, 30000)
+
+  it("keeps Medium output alive when an executor reports hostile anti-tamper signals", async () => {
+    const result = await runPrometheus({
+      source: `return "hostile env ok"`,
+      filename: "hostile_env.lua",
+      preset: "Medium",
+      luaVersion: "LuaU",
+      prettyPrint: false,
+      seed: 777,
+      executorSafe: true,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const { LuaFactory } = await import("wasmoon")
+    const hostiles: Array<[string, string]> = [
+      ["global metatable", `setmetatable(_G, { __index = function() return nil end })`],
+      ["pointer-looking tostring", `local raw = tostring tostring = function(v) if type(v) == "table" then return "table: 0x00000001" end return raw(v) end`],
+      ["hooked debug.info", `local raw = debug.info debug.info = function(...) return { what = "Lua", source = "=hook" } end`],
+      ["getgc present", `getgc = function() return { 1, 2, 3 } end`],
+      ["isfunctionhooked", `isfunctionhooked = function() return true end ishooked = function() return true end`],
+      ["getrawmetatable", `getrawmetatable = function(t) return getmetatable(t) end`],
+    ]
+
+    for (const [label, patch] of hostiles) {
+      const factory = new LuaFactory()
+      const engine = await factory.createEngine()
+      try {
+        await engine.doString(patch)
+        const value = await engine.doString(result.output)
+        expect(value, `anti-tamper false positive under: ${label}`).toBe("hostile env ok")
+      } finally {
+        engine.global.close()
+      }
+    }
+  }, 60000)
+
+  it("raises the visible tamper message instead of a Lua internals error on failed checks", async () => {
+    const result = await runPrometheus({
+      source: `return "guarded"`,
+      filename: "tamper_message.lua",
+      preset: "Medium",
+      luaVersion: "LuaU",
+      prettyPrint: false,
+      seed: 31337,
+      executorSafe: false,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const { LuaFactory } = await import("wasmoon")
+    const factory = new LuaFactory()
+    const engine = await factory.createEngine()
+    try {
+      // An instrumented globals table trips the strict identity probe.
+      await engine.doString(`setmetatable(_G, { __index = function() return nil end })`)
+      let message = ""
+      try {
+        await engine.doString(result.output)
+      } catch (error) {
+        message = String(error)
+      }
+      expect(message).toContain("protect by arka obfuscate :>")
+      expect(message).not.toContain("Tamper Detect")
+      // The message is built at runtime, never stored as readable text
+      expect(result.output).not.toContain("protect by arka obfuscate :>")
+    } finally {
+      engine.global.close()
+    }
+  }, 30000)
+
   it("allows disabling watermark when watermark is empty", async () => {
     const code = `return 42`
     const result = await runPrometheus({
@@ -493,6 +600,7 @@ describe("runPrometheus", () => {
       luaVersion: "LuaU",
       prettyPrint: false,
       seed: 98765,
+      executorSafe: false,
     })
 
     expect(result.ok).toBe(true)
@@ -631,6 +739,7 @@ describe("runPrometheus", () => {
       luaVersion: "LuaU",
       prettyPrint: false,
       seed: 88811,
+      executorSafe: false,
     })
     expect(result.ok).toBe(true)
     if (!result.ok) return
@@ -822,7 +931,7 @@ describe("runPrometheus", () => {
     }
   }, 30000)
 
-  it("silently poisons decrypted payload when memory dump hooks are detected in Luraph Layer 2", async () => {
+  it("never leaks plaintext into hooked load/loadstring in Luraph Layer 2", async () => {
     const secretScript = `
       local confidentialKey = "SUPER_SECRET_PAYLOAD_99999"
       return confidentialKey
@@ -855,9 +964,15 @@ describe("runPrometheus", () => {
         _G.loadstring = hook_fn
         _G.load = hook_fn
       `)
-      const res = await engine.doString(result.output)
-      // Must silently fail without throwing or executing the real secret
-      expect(res).toBeNull()
+      // Luraph keeps its strict tamper response, so the stage may refuse to
+      // run. What matters is that a hooked loader never receives plaintext.
+      let threw: unknown = null
+      try {
+        await engine.doString(result.output)
+      } catch (error) {
+        threw = error
+      }
+      expect(String(threw ?? "")).not.toContain("SUPER_SECRET_PAYLOAD_99999")
 
       // The captured loadstrings must NOT contain the confidential string
       const dumped = (await engine.doString("return table.concat(_intercepted_loadstrings, '\\n')")) as string

@@ -126,6 +126,7 @@ export default function App() {
   const [seed, setSeed] = useState(createSeed)
   const [watermark, setWatermark] = useState("")
   const [watermarkEnabled, setWatermarkEnabled] = useState(true)
+  const [executorSafe, setExecutorSafe] = useState(false)
   const [logs, setLogs] = useState<PrometheusLog[]>([])
   const [activeJob, setActiveJob] = useState<ActiveJob>("idle")
   const [copied, setCopied] = useState(false)
@@ -284,6 +285,7 @@ export default function App() {
       prettyPrint: boolean
       seed: number
       watermark?: string
+      executorSafe?: boolean
     }
   }) {
     if (isBusy && !override) {
@@ -301,6 +303,7 @@ export default function App() {
         prettyPrint,
         seed,
         watermark: watermarkEnabled ? watermark : "",
+        executorSafe,
       }
       const request: WorkerRequest = {
         id,
@@ -313,6 +316,7 @@ export default function App() {
           prettyPrint: options.prettyPrint,
           seed: options.seed,
           watermark: options.watermark,
+          executorSafe: options.executorSafe,
         },
       }
 
@@ -544,7 +548,7 @@ export default function App() {
         </header>
 
         <section className="border-b bg-background">
-          <div className="mx-auto grid w-full max-w-[1600px] gap-3 px-4 py-3 md:grid-cols-2 xl:grid-cols-[160px_140px_130px_150px_200px_auto] xl:items-end">
+          <div className="mx-auto grid w-full max-w-[1600px] gap-3 px-4 py-3 md:grid-cols-2 xl:grid-cols-[150px_130px_120px_140px_150px_200px_auto] xl:items-end">
             <div className="space-y-1.5">
               <Label>Preset</Label>
               <Select value={preset} onValueChange={(value) => setPreset(value as PresetName)}>
@@ -601,6 +605,25 @@ export default function App() {
                   <TooltipContent>Generate seed</TooltipContent>
                 </Tooltip>
               </div>
+            </div>
+            <div className="flex h-10 items-center gap-2 self-end rounded-md border bg-card px-3">
+              <Switch
+                id="executor-safe"
+                checked={executorSafe}
+                onCheckedChange={setExecutorSafe}
+                disabled={isBusy}
+              />
+              <Label htmlFor="executor-safe" className="text-sm">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="cursor-help">Executor safe</span>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-[240px]">
+                    Only run anti-tamper checks that are guaranteed on every Roblox executor. Turn off for
+                    maximum tamper detection (may false-detect in some executors).
+                  </TooltipContent>
+                </Tooltip>
+              </Label>
             </div>
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">

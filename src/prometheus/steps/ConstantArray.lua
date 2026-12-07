@@ -994,18 +994,15 @@ local WRAPPER = (function()
 	local _prev_idx = -999999;
 	local _seq_count = 0;
 	local _poisoned = false;
-	local _hk_key = string.char(105, 115, 102, 117, 110, 99, 116, 105, 111, 110, 104, 111, 111, 107, 101, 100);
-	local _hk_key2 = string.char(105, 115, 104, 111, 111, 107, 101, 100);
-	local _hk_env = _G or _ENV;
-	local _hk_fn = _hk_env and (_hk_env[_hk_key] or _hk_env[_hk_key2]) or nil;
-	local _hk = (_hk_fn and pcall(_hk_fn, _dec) and _hk_fn(_dec)) or false;
+	-- No isfunctionhooked / ishooked probe here: those globals exist on real
+	-- executors, and their answer depends on the executor build, not on tampering.
 
 	local _decoy = function()
 		return _dec(_arr[1]);
 	end;
 
 	return function(arg, canary)
-		if type(arg) ~= "number" or not canary or canary ~= _token or _hk then
+		if type(arg) ~= "number" or not canary or canary ~= _token then
 			return _decoy();
 		end
 
