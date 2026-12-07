@@ -70,6 +70,7 @@ function Pipeline:new(settings)
 			PrettyPrint = prettyPrint;
 			Highlight = settings.Highlight;
 			Watermark = watermark;
+			EscapeState = util.escapeState;
 		});
 		namegenerator = Pipeline.NameGenerators.MangledShuffled;
 		conventions = conventions;
@@ -202,6 +203,11 @@ function Pipeline:apply(code, filename)
 			math.randomseed(os.time())
 		end
 	end
+
+	--> Byte/quote escaping is per build: draw it from the same seeded generator
+	--> so a given seed reproduces exactly, but different builds do not share one
+	--> recognisable escape style.
+	util.prepareEscape(self.LuaVersion);
 
 	logger:info("Parsing ...");
 	local parserStartTime = gettime();
