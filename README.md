@@ -52,8 +52,16 @@ Try the browser version first:
   <img src="https://img.shields.io/badge/Playground-Try%20Out-0F766E?style=for-the-badge&logo=github&logoColor=white" alt="Open Prometheus Playground" />
 </a>
 
-> This fork is deployed with GitHub Pages from the `gh-pages` branch.
-> If the link above reports 404, enable it once under **Settings → Pages → Deploy from a branch → `gh-pages` / (root)**.
+> **This fork** is deployed to GitHub Pages by the `Deploy Web UI` workflow, which builds the
+> playground and publishes it to the `gh-pages` branch on every push to `main`.
+>
+> GitHub Pages has to be switched on once by a repository admin:
+> **Settings → Pages → Build and deployment**
+>
+> - **Source: GitHub Actions** (recommended — the workflow deploys through the Pages API), or
+> - **Source: Deploy from a branch → `gh-pages` / `(root)`**
+>
+> The workflow detects which source is selected and deploys accordingly, so either choice works.
 
 ### Install CLI (Linux/macOS)
 
