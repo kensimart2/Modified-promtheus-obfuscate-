@@ -27,9 +27,6 @@ jobs:
         run: npm ci
       - name: Build web + docs
         run: npm run build
-        env:
-          # Project Pages are served from https://<user>.github.io/<repo>/
-          VITE_BASE_PATH: /${{ github.event.repository.name }}/
       - name: Add .nojekyll (keep hashed asset names)
         run: touch web/dist/.nojekyll
       - name: Publish to gh-pages branch
