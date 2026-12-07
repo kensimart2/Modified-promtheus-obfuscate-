@@ -25,4 +25,6 @@ web/playwright-report
 # Ignore Local Test Files
 test.lua
 test.obfuscated.lua
-config.lua
+# Only ignore local config files at the repo root; src/config.lua is required
+# by the obfuscator and must be tracked.
+/config.lua
