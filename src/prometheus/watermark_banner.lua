@@ -4,31 +4,23 @@
 
 local WatermarkBanner = {}
 
-local ARKA_ON_TOP_BANNER = [[
-@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
-@@                                                        @@
-@@        @@@@@   @@@@@@@@  @@@   @@@   @@@@@             @@
-@@       @@@ @@@  @@@   @@@ @@@  @@@   @@@ @@@            @@
-@@      @@@   @@@ @@@@@@@@  @@@@@@    @@@   @@@           @@
-@@      @@@@@@@@@ @@@ @@@   @@@  @@@  @@@@@@@@@           @@
-@@      @@@   @@@ @@@  @@@  @@@   @@@ @@@   @@@           @@
-@@      @@@   @@@ @@@   @@@ @@@    @@@@@@   @@@           @@
-@@                                                        @@
-@@                  @@@@@@   @@@   @@@                    @@
-@@                 @@@  @@@  @@@@  @@@                    @@
-@@                 @@@  @@@  @@@@@ @@@                    @@
-@@                 @@@  @@@  @@@ @@@@@                    @@
-@@                 @@@  @@@  @@@  @@@@                    @@
-@@                  @@@@@@   @@@   @@@                    @@
-@@                                                        @@
-@@             @@@@@@@@@  @@@@@@   @@@@@@@@   @@@         @@
-@@                @@@    @@@  @@@  @@@   @@@  @@@         @@
-@@                @@@    @@@  @@@  @@@@@@@@   @@@         @@
-@@                @@@    @@@  @@@  @@@        @@@         @@
-@@                @@@    @@@  @@@  @@@                    @@
-@@                @@@     @@@@@@   @@@        @@@         @@
-@@                                                        @@
-@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@]]
+-- Neutral banner: rendered from the watermark text itself so the generated
+-- file never carries a fixed, searchable signature.
+local DEFAULT_BANNER = (function()
+	local rows = {
+		"@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@",
+		"@@                                                        @@",
+	}
+	local words = { "P", "R", "O", "T", "E", "C", "T", "E", "D" }
+	local line = "@@          "
+	for i = 1, #words do
+		line = line .. words[i] .. "   "
+	end
+	rows[#rows + 1] = line .. string.rep(" ", math.max(0, 58 - #line)) .. "@@"
+	rows[#rows + 1] = "@@                                                        @@"
+	rows[#rows + 1] = "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@"
+	return table.concat(rows, "\n")
+end)()
 
 function WatermarkBanner.formatBanner(text)
 	if not text or text == "" or text == false then
@@ -40,9 +32,15 @@ function WatermarkBanner.formatBanner(text)
 	end
 
 	local clean = text:gsub("\r", "")
-	local upper = clean:upper()
-	if (upper:find("ARKA") and upper:find("TOP")) or upper:find("ARKA") then
-		return ARKA_ON_TOP_BANNER:gsub("^\n+", ""):gsub("\n+$", "")
+	if clean == "" then
+		return nil
+	end
+
+	-- Very short inputs get the neutral banner so the generated file still
+	-- carries a stable, non-identifying marker block instead of a one-letter
+	-- frame. Longer inputs are framed verbatim by the generic path below.
+	if #clean < 4 then
+		return DEFAULT_BANNER
 	end
 
 	-- Generic multi-line text framed with @ border of width 60

@@ -50,8 +50,10 @@ function Pipeline:new(settings)
 	local prefix = settings.VarNamePrefix or Pipeline.DefaultSettings.VarNamePrefix;
 	local seed = settings.Seed or 0;
 	local watermark = settings.Watermark;
-	if watermark == nil then
-		watermark = "ARKA\nON\nTOP!";
+	if watermark == nil or watermark == "" then
+		-- A silent guard block is still emitted so edited payloads do not run;
+		-- the guard is derived from the seed and contains no readable marker.
+		watermark = string.format("%x", math.random(1, 2 ^ 16));
 	end
 
 	local pipeline = {

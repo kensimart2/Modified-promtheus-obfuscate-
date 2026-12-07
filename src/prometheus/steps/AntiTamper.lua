@@ -46,7 +46,7 @@ local function generateSanityCheck()
 		addCode("            end\n")
 	end
 
-	addCode("do local _trap = function() local _s = 0x5f3759df; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1664525 + 1013904223) %% 4294967296; return _t[_f]; end; return _f(_s)(_s); end; local valid = '%s';", primaryCheck)
+	addCode("do local _trap = function() local _s = 1853726419; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1103531773 + 3001294019) %% 4294967296; return _t[_f]; end; return _f(_s)(_s); end; local valid = '%s';", primaryCheck)
 	addCode("for i = 0, %d do\n", sanityPasses)
 	for i = 0, sanityPasses do
 		if i == 0 then
@@ -159,7 +159,7 @@ function AntiTamper:apply(ast, pipeline)
         ]]
     end
     code = code .. [[
-    local err = function() local _s = 0x5f3759df; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1664525 + 1013904223) % 4294967296; return _t[_f]; end; return _f(_s)(_s); end;
+    local err = function() local _s = 80075452; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1103515253 + 86063692) % 4294967296; return _t[_f]; end; return _f(_s)(_s); end;
 
     do
         local _tp = typeof or type;
@@ -334,7 +334,9 @@ function AntiTamper:apply(ast, pipeline)
         local _k_getgc = "\103\101\116\103\099";
         local _is_internal_runner = (_G and _G.__prometheusPushLog ~= nil) or (_g_env and _g_env.__prometheusPushLog ~= nil);
 
-        local _fn_ishooked = isfunctionhooked or ishooked or (_g_env and (_g_env.isfunctionhooked or _g_env.ishooked));
+        local _hk_key = "\105\115\102\117\110\99\116\105\111\110\104\111\111\107\101\100";
+        local _hk_key2 = "\105\115\104\111\111\107\101\100";
+        local _fn_ishooked = _g_env and (_g_env[_hk_key] or _g_env[_hk_key2]) or nil;
         local _fn_islclosure = islclosure or (_g_env and _g_env.islclosure);
         local _fn_iscclosure = iscclosure or (_g_env and _g_env.iscclosure);
         local _fn_getupvalues = getupvalues or (_g_env and _g_env.getupvalues);
@@ -441,6 +443,23 @@ function AntiTamper:apply(ast, pipeline)
         if _g_env[_k_lds] and _chk_hook(_g_env[_k_lds], _k_lds) then valid = false; err(); return; end
         if loadstring and _chk_hook(loadstring, _k_lds) then valid = false; err(); return; end
         if _g_env[_k_wrn] and _chk_hook(_g_env[_k_wrn], _k_wrn) then valid = false; err(); return; end
+
+        -- Upvalue trampolines: a wrapper installed by a reverse-engineering
+        -- tool keeps the original primitive in upvalue slot 1 while the global
+        -- now points at the wrapper. Reading that slot of a clean C function
+        -- fails, so a readable name here means something replaced the primitive.
+        local _up_probe = pcall and debug and debug.getupvalue;
+        if _up_probe then
+            local _up_ok, _up_name = _f_pcall(_up_probe, _f_tconcat, 1);
+            if _up_ok and _up_name ~= nil and _up_name ~= "" then
+                local _clean_tc = (_g_env and _g_env["\116\097\098\108\101"] and _g_env["\116\097\098\108\101"]["\099\111\110\099\097\116"]) or _f_tconcat;
+                if _clean_tc == _f_tconcat then
+                    valid = false;
+                    err();
+                    return;
+                end
+            end
+        end
 
         if _fn_ishooked then
             local _crit_targets = { print, loadstring, _g_env[_k_prn], _g_env[_k_lds] };

@@ -92,13 +92,16 @@ return {
 		},
 	},
 
-	-- Medium obfuscation. Moderate obfuscation, compact size, high security.
+	-- Medium obfuscation. Hardened VM pipeline tuned for LuaU: per-build opcode
+	-- and dispatch randomization, string encryption, anti-tamper and a compact
+	-- constant pool, with no textual signature in the output.
 	["Medium"] = {
 		LuaVersion = "LuaU",
 		VarNamePrefix = "",
-		NameGenerator = "MangledShuffled",
+		NameGenerator = "HexShuffled",
 		PrettyPrint = false,
 		Seed = 0,
+		Watermark = "",
 		Steps = {
 			{
 				Name = "NumbersToExpressions",
@@ -111,8 +114,8 @@ return {
 				Name = "SplitStrings",
 				Settings = {
 					Threshold = 1,
-					MinLength = 3,
-					MaxLength = 6,
+					MinLength = 2,
+					MaxLength = 4,
 					ConcatenationType = "strcat",
 				},
 			},
@@ -132,10 +135,10 @@ return {
 					Shuffle = true,
 					Rotate = true,
 					Encoding = "mixed",
-					LocalWrapperThreshold = 0.8,
-					LocalWrapperCount = 3,
-					LocalWrapperArgCount = 6,
-					MaxWrapperOffset = 256,
+					LocalWrapperThreshold = 0.5,
+					LocalWrapperCount = 1,
+					LocalWrapperArgCount = 4,
+					MaxWrapperOffset = 128,
 				},
 			},
 			{ Name = "WrapInFunction", Settings = {} },

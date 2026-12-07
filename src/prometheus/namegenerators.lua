@@ -10,4 +10,5 @@ return {
 	Il = require("prometheus.namegenerators.Il");
 	Number = require("prometheus.namegenerators.number");
 	Confuse = require("prometheus.namegenerators.confuse");
+	HexShuffled = require("prometheus.namegenerators.hex_shuffled");
 }
