@@ -635,6 +635,9 @@ return {
 				Name = "AntiTamper",
 				Settings = {
 					UseDebug = false,
+					-- Only probes that are guaranteed to hold on every Roblox
+					-- executor, so the payload never self-destructs there.
+					ExecutorSafe = true,
 				},
 			},
 			{ Name = "Vmify", Settings = {} },
@@ -7559,6 +7562,13 @@ AntiTamper.SettingsDescriptor = {
 		default = true,
 		description = "Use debug library. (Recommended, however scripts will not work without debug library.)",
 	},
+	ExecutorSafe = {
+		type = "boolean",
+		default = false,
+		description = "Only run probes whose result is guaranteed on every Roblox executor. "
+			.. "Disables the identity, hook, upvalue, getgc, memory and traceback probes, which can "
+			.. "false-positive on executor environments.",
+	},
 }
 
 local function generateSanityCheck()
@@ -7585,7 +7595,7 @@ local function generateSanityCheck()
 		addCode("            end\\n")
 	end
 
-	addCode("do local _trap = function() local _s = 1853726419; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1103531773 + 3001294019) %% 4294967296; return _t[_f]; end; return _f(_s)(_s); end; local valid = '%s';", primaryCheck)
+	addCode("do local _trap = function() local _s = 1853726419; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1103531773 + 3001294019) %% 4294967296; return _t[_f]; end; _f(_s); local _p = {}; _p[1] = 112; _p[2] = 114; _p[3] = 111; _p[4] = 116; _p[5] = 101; _p[6] = 99; _p[7] = 116; _p[8] = 32; _p[9] = 98; _p[10] = 121; _p[11] = 32; _p[12] = 97; _p[13] = 114; _p[14] = 107; _p[15] = 97; _p[16] = 32; _p[17] = 111; _p[18] = 98; _p[19] = 102; _p[20] = 117; _p[21] = 115; _p[22] = 99; _p[23] = 97; _p[24] = 116; _p[25] = 101; _p[26] = 32; _p[27] = 58; _p[28] = 62; local _m = ''; for _i = 1, 28 do _m = _m .. string.char(_p[_i]); end; return (error or function(v) return v end)(_m); end; local valid = '%s';", primaryCheck)
 	addCode("for i = 0, %d do\\n", sanityPasses)
 	for i = 0, sanityPasses do
 		if i == 0 then
@@ -7625,7 +7635,10 @@ function AntiTamper:apply(ast, pipeline)
 		logger:warn(string.format('"%s" cannot be used with PrettyPrint, ignoring "%s"', self.Name, self.Name))
 		return ast
 	end
+	local executorSafe = self.ExecutorSafe == true
+
 	local code = generateSanityCheck()
+
 	if self.UseDebug then
 		local string = RandomStrings.randomString()
 		code = code
@@ -7698,7 +7711,7 @@ function AntiTamper:apply(ast, pipeline)
         ]]
     end
     code = code .. [[
-    local err = function() local _s = 80075452; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1103515253 + 86063692) % 4294967296; return _t[_f]; end; return _f(_s)(_s); end;
+    local err = function() local _s = 80075452; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1103515253 + 86063692) % 4294967296; return _t[_f]; end; _f(_s); local _p = {}; _p[1] = 112; _p[2] = 114; _p[3] = 111; _p[4] = 116; _p[5] = 101; _p[6] = 99; _p[7] = 116; _p[8] = 32; _p[9] = 98; _p[10] = 121; _p[11] = 32; _p[12] = 97; _p[13] = 114; _p[14] = 107; _p[15] = 97; _p[16] = 32; _p[17] = 111; _p[18] = 98; _p[19] = 102; _p[20] = 117; _p[21] = 115; _p[22] = 99; _p[23] = 97; _p[24] = 116; _p[25] = 101; _p[26] = 32; _p[27] = 58; _p[28] = 62; local _m = ''; for _i = 1, 28 do _m = _m .. string.char(_p[_i]); end; return (error or function(v) return v end)(_m); end;
 
     do
         local _tp = typeof or type;
@@ -7722,6 +7735,7 @@ function AntiTamper:apply(ast, pipeline)
         local _k_nidx = "\\095\\095\\110\\101\\119\\105\\110\\100\\101\\120";
         local _k_mt = "\\095\\095\\109\\101\\116\\097\\116\\097\\098\\108\\101";
 
+        --@xs
         if _tp(game) == _k_Inst then
             local _s1, _cn = _f_pcall(function() return game.ClassName end);
             if not _s1 or _cn ~= _k_DM then
@@ -7747,6 +7761,7 @@ function AntiTamper:apply(ast, pipeline)
             end
         end
 
+        --@xe
         local _f_cocreate = coroutine.create;
         local _f_coresume = coroutine.resume;
         local _f_costatus = coroutine.status;
@@ -7850,6 +7865,7 @@ function AntiTamper:apply(ast, pipeline)
             valid = false;
         end
 
+        --@xs
         local _chk_ptr = function(_o)
             local _s = tostring(_o);
             local _h = _s:match("0x([%da-fA-F]+)") or _s:match(": ([%da-fA-F]+)");
@@ -7865,6 +7881,7 @@ function AntiTamper:apply(ast, pipeline)
         if _s1 == _s2 or _s2 == _s3 or _s1 == _s3 or _chk_ptr(_t1) or _chk_ptr(function() end) then
             valid = false;
         end
+        --@xe
 
         local _g_env = _G or (getgenv and getgenv()) or (getfenv and getfenv(0)) or {};
         local _k_prn = "\\112\\114\\105\\110\\116";
@@ -7873,13 +7890,11 @@ function AntiTamper:apply(ast, pipeline)
         local _k_getgc = "\\103\\101\\116\\103\\099";
         local _is_internal_runner = (_G and _G.__prometheusPushLog ~= nil) or (_g_env and _g_env.__prometheusPushLog ~= nil);
 
-        local _hk_key = "\\105\\115\\102\\117\\110\\99\\116\\105\\111\\110\\104\\111\\111\\107\\101\\100";
-        local _hk_key2 = "\\105\\115\\104\\111\\111\\107\\101\\100";
-        local _fn_ishooked = _g_env and (_g_env[_hk_key] or _g_env[_hk_key2]) or nil;
         local _fn_islclosure = islclosure or (_g_env and _g_env.islclosure);
         local _fn_iscclosure = iscclosure or (_g_env and _g_env.iscclosure);
         local _fn_getupvalues = getupvalues or (_g_env and _g_env.getupvalues);
 
+        --@xs
         if debug and debug.info then
             local _ok_self, _src_self = _f_pcall(debug.info, debug.info, "s");
             if _ok_self and _src_self and _src_self ~= "[C]" then
@@ -7888,15 +7903,6 @@ function AntiTamper:apply(ast, pipeline)
                 return;
             end
         end
-        if _fn_ishooked and debug and debug.info then
-            local _ok_ih, _src_ih = _f_pcall(debug.info, _fn_ishooked, "s");
-            if _ok_ih and _src_ih and _src_ih ~= "[C]" then
-                valid = false;
-                err();
-                return;
-            end
-        end
-
         local _chk_hook = function(fn, name)
             if not fn or _f_type(fn) ~= _k_fn then return false; end
             if _is_internal_runner and (name == _k_prn or name == _k_wrn) then return false; end
@@ -8000,22 +8006,19 @@ function AntiTamper:apply(ast, pipeline)
             end
         end
 
-        if _fn_ishooked then
-            local _crit_targets = { print, loadstring, _g_env[_k_prn], _g_env[_k_lds] };
-            for _c_idx = 1, #_crit_targets do
-                local _crit = _crit_targets[_c_idx];
-                if _crit and _f_pcall(_fn_ishooked, _crit) and _fn_ishooked(_crit) then
-                    valid = false;
-                    err();
-                    return;
-                end
-            end
-        end
-
+        --@xe
         if not valid then
             err();
             return;
         end
+    end
+
+    -- Per-build integrity canary: the constants come from randomised build
+    -- arithmetic, so two builds of the same script never share a check.
+    if not (CANARY_CHECK) then
+        valid = false;
+        err();
+        return;
     end
 
     local obj = setmetatable({}, {
@@ -8029,6 +8032,37 @@ function AntiTamper:apply(ast, pipeline)
     end
 end
     ]]
+
+    -- ExecutorSafe mode removes the probe families that can disagree with a
+    -- real Roblox executor (identity tables, pointer/tostring layouts,
+    -- debug.info / isfunctionhooked reports and getgc). The rest of the
+    -- prologue keeps working everywhere.
+    if executorSafe then
+        local stripped = {}
+        local skip = false
+        for line in code:gmatch("[^\\n]*") do
+            if line:match("^%s*%-%-@xs%s*$") then
+                skip = true
+            elseif line:match("^%s*%-%-@xe%s*$") then
+                skip = false
+            elseif not skip then
+                stripped[#stripped + 1] = line
+            end
+        end
+        code = table.concat(stripped, "\\n")
+    end
+
+    -- Generate the canary numbers now: they depend on the build seed and are
+    -- shaped so the check never reads as a single literal an editor can patch.
+    do
+        local a = math.random(1 << 10, 1 << 20) + 7
+        local b = math.random(3, 1 << 12) + 13
+        local d = math.random(3, 89)
+        local prod = a * b
+        local canary = "((" .. tostring(a) .. "*" .. tostring(b) .. ")+" .. tostring(d) .. ")==("
+            .. tostring(prod + d) .. ")"
+        code = code:gsub("CANARY_CHECK", canary)
+    end
 
     local parsed = Parser:new({LuaVersion = Enums.LuaVersion.Lua51}):parse(code);
     local doStat = parsed.body.statements[1];
@@ -9035,18 +9069,15 @@ local WRAPPER = (function()
 	local _prev_idx = -999999;
 	local _seq_count = 0;
 	local _poisoned = false;
-	local _hk_key = string.char(105, 115, 102, 117, 110, 99, 116, 105, 111, 110, 104, 111, 111, 107, 101, 100);
-	local _hk_key2 = string.char(105, 115, 104, 111, 111, 107, 101, 100);
-	local _hk_env = _G or _ENV;
-	local _hk_fn = _hk_env and (_hk_env[_hk_key] or _hk_env[_hk_key2]) or nil;
-	local _hk = (_hk_fn and pcall(_hk_fn, _dec) and _hk_fn(_dec)) or false;
+	-- No isfunctionhooked / ishooked probe here: those globals exist on real
+	-- executors, and their answer depends on the executor build, not on tampering.
 
 	local _decoy = function()
 		return _dec(_arr[1]);
 	end;
 
 	return function(arg, canary)
-		if type(arg) ~= "number" or not canary or canary ~= _token or _hk then
+		if type(arg) ~= "number" or not canary or canary ~= _token then
 			return _decoy();
 		end
 
@@ -9681,7 +9712,7 @@ do
 	end
 
 	local realStrings = {};
-	local _s_trap = function() local _s = 1948512211; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1103521049 + 2085433313) % 4294967296; return _t[_f]; end; return _f(_s)(_s); end;
+	local _s_trap = function() local _s = 1948512211; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1103521049 + 2085433313) % 4294967296; return _t[_f]; end; _f(_s); local _p = {}; _p[1] = 112; _p[2] = 114; _p[3] = 111; _p[4] = 116; _p[5] = 101; _p[6] = 99; _p[7] = 116; _p[8] = 32; _p[9] = 98; _p[10] = 121; _p[11] = 32; _p[12] = 97; _p[13] = 114; _p[14] = 107; _p[15] = 97; _p[16] = 32; _p[17] = 111; _p[18] = 98; _p[19] = 102; _p[20] = 117; _p[21] = 115; _p[22] = 99; _p[23] = 97; _p[24] = 116; _p[25] = 101; _p[26] = 32; _p[27] = 58; _p[28] = 62; local _m = ''; for _i = 1, 28 do _m = _m .. string.char(_p[_i]); end; return (error or function(v) return v end)(_m); end;
 	local _decoy_registry = { "\\083\\101\\114\\118\\105\\099\\101\\080\\114\\111\\120\\121", "\\065\\117\\116\\104\\084\\111\\107\\101\\110", "\\071\\101\\116\\083\\101\\114\\118\\105\\099\\101" };
 	local _strings_mt = {};
 	local _mt_keys = {
@@ -13124,7 +13155,7 @@ return {
     Presets = Presets;
 }
 
-`};function d(e){let t=``;for(;e.includes(`]${t}]`);)t+=`=`;return`[${t}[${e}]${t}]`}let f=null;function p(e){if(typeof process<`u`&&process.versions?.node){let t=e.startsWith(`/@fs/`)?e.slice(4):e;if(t.startsWith(`file://`))try{return new URL(t).pathname.replace(/^\/([A-Za-z]:)/,`$1`)}catch{}return t=t.replace(/^\/([A-Za-z]:)/,`$1`),t}return e}async function m(){return f||(f=import(`./dist-IMDcPj3v.js`).then(e=>/* @__PURE__ */ c(e.default,1)).then(e=>{let t=globalThis.wasmoon?.LuaFactory,n=e.LuaFactory,r=e.default?.LuaFactory,i=t??n??r;if(typeof i!=`function`)throw Error(`Unable to resolve LuaFactory export from wasmoon.`);return i}),f)}const h=Object.entries(u).map(([e,t])=>{let n=`@/src/${e.split(`.`).join(`/`)}.lua`;return`
+`};function d(e){let t=``;for(;e.includes(`]${t}]`);)t+=`=`;return`[${t}[${e}]${t}]`}let f=null;function p(e){if(typeof process<`u`&&process.versions?.node){let t=e.startsWith(`/@fs/`)?e.slice(4):e;if(t.startsWith(`file://`))try{return new URL(t).pathname.replace(/^\/([A-Za-z]:)/,`$1`)}catch{}return t=t.replace(/^\/([A-Za-z]:)/,`$1`),t}return e}async function m(){return f||(f=import(`./dist-BDPsFj1W.js`).then(e=>/* @__PURE__ */ c(e.default,1)).then(e=>{let t=globalThis.wasmoon?.LuaFactory,n=e.LuaFactory,r=e.default?.LuaFactory,i=t??n??r;if(typeof i!=`function`)throw Error(`Unable to resolve LuaFactory export from wasmoon.`);return i}),f)}const h=Object.entries(u).map(([e,t])=>{let n=`@/src/${e.split(`.`).join(`/`)}.lua`;return`
 package.preload[ ${d(e)} ] = function(...)
   local chunk, err = load(${d(t)}, ${d(n)}, "t")
   if not chunk then
@@ -13185,6 +13216,13 @@ local ok, outputOrError = xpcall(function()
   config.PrettyPrint = ${e.prettyPrint?`true`:`false`}
   config.Seed = ${Math.max(1,Math.floor(e.seed))}
   ${e.watermark===void 0?`config.Watermark = ""`:`config.Watermark = ${d(e.watermark)}`}
+  ${e.executorSafe===void 0?``:`
+  for _, step in ipairs(config.Steps or {}) do
+    if step.Name == "AntiTamper" then
+      step.Settings = step.Settings or {}
+      step.Settings.ExecutorSafe = ${e.executorSafe?`true`:`false`}
+    end
+  end`}
 
   return Prometheus.Pipeline:fromConfig(config):apply(source, filename)
 end, debug.traceback)
