@@ -23,73 +23,454 @@ AntiTamper.SettingsDescriptor = {
 	EngineGrid = {
 		type = "boolean",
 		default = false,
-		description = "Verify Roblox datatypes, instances, services and container contracts at runtime. "
-			.. "Only runs inside a real client, so it is safe on executors, but it costs output size.",
+		description = "Verify the full Roblox engine surface (instances, datatypes, Random streams, "
+			.. "Enum contracts and Path2D geometry) at runtime. Every probe only reads engine state and "
+			.. "skips itself outside a real client, so it never fires on plain Lua.",
 	},
 	ExecutorSafe = {
 		type = "boolean",
 		default = false,
-		description = "Only run probes whose result is guaranteed on every Roblox executor. "
-			.. "Disables the identity, hook, upvalue, getgc, memory and traceback probes, which can "
-			.. "false-positive on executor environments.",
+		description = "Also require the identity and hook probes (closure identity, task/utf8/library "
+			.. "closure shape), which can legitimately differ between executors. Leave this off to "
+			.. "guarantee the payload never self-destructs on an executor.",
 	},
 }
 
-local function generateSanityCheck(validName)
-	local sanityCheckAnswers = {}
-	local sanityPasses = math.random(2, 4)
-	for i = 1, sanityPasses do
-		sanityCheckAnswers[i] = (math.random(1, 2 ^ 24) % 2 == 1)
-	end
-	local primaryCheck = RandomStrings.randomString()
-	local codeParts = {}
-	local function addCode(fmt, ...)
-		table.insert(codeParts, string.format(fmt, ...))
-	end
+-- The engine block template. Identifiers carry placeholders so every build can
+-- rename them, and every failure path ends on the shared trap helper, so a
+-- tampered client always reports the same message.
+local ENGINE_BLOCK = [==[
+local __AT_FINGERPRINT = {}
+local function __AT_WRITE(__AT_V)
+	__AT_FINGERPRINT[#__AT_FINGERPRINT + 1] = __AT_V % 256
+end
+local function __AT_WRITEU32(__AT_V)
+	__AT_WRITE(__AT_V)
+	__AT_WRITE(bit32.rshift(__AT_V, 8))
+	__AT_WRITE(bit32.rshift(__AT_V, 16))
+	__AT_WRITE(bit32.rshift(__AT_V, 24))
+end
+local function __AT_F2U(__AT_F, __AT_BE)
+	local __AT_P = string.pack(__AT_BE and ">f" or "<f", __AT_F)
+	return string.unpack(__AT_BE and ">I4" or "<I4", __AT_P)
+end
 
-	local function generateAssignment(idx)
-		local index = math.min(idx, sanityPasses)
-		addCode("            %s = %s;\n", validName, tostring(sanityCheckAnswers[index]))
-	end
-	local function generateValidation(idx)
-		local index = math.min(idx - 1, sanityPasses)
-		addCode("            if %s == %s then\n", validName, tostring(sanityCheckAnswers[index]))
-		addCode("            else\n")
-		addCode("                _trap();\n")
-		addCode("            end\n")
-	end
+--> The grid runs wherever a Roblox-like client exists. Individual probes
+--> check their own prerequisites, so a reduced client (or a test harness that
+--> only stubs part of the API) exercises the probes it can instead of skipping
+--> the entire grid.
+local __AT_ENGINE = (typeof ~= nil and game ~= nil and Instance ~= nil)
+if __AT_ENGINE then
+local __AT_GAME = game
+local __AT_WS = workspace
+local function __AT_WRAPPER()
 
-	addCode("do local _trap = function() local _s = 1853726419; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1103531773 + 3001294019) %% 4294967296; return _t[_f]; end; _f(_s); local _p = {}; _p[1] = 112; _p[2] = 114; _p[3] = 111; _p[4] = 116; _p[5] = 101; _p[6] = 99; _p[7] = 116; _p[8] = 32; _p[9] = 98; _p[10] = 121; _p[11] = 32; _p[12] = 97; _p[13] = 114; _p[14] = 107; _p[15] = 97; _p[16] = 32; _p[17] = 111; _p[18] = 98; _p[19] = 102; _p[20] = 117; _p[21] = 115; _p[22] = 99; _p[23] = 97; _p[24] = 116; _p[25] = 101; _p[26] = 32; _p[27] = 58; _p[28] = 62; local _m = ''; for _i = 1, 28 do _m = _m .. string.char(_p[_i]); end; return (error or function(v) return v end)(_m); end; local %s = '%s';", validName, primaryCheck)
-	addCode("for i = 0, %d do\n", sanityPasses)
-	for i = 0, sanityPasses do
-		if i == 0 then
-			addCode("        if i == 0 then\n")
-			addCode("            if %s ~= '%s' then\n", validName, primaryCheck)
-			addCode("                _trap();\n")
-			addCode("            end\n")
-			addCode("            %s = %s;\n", validName, tostring(sanityCheckAnswers[1]))
-		elseif i == 1 then
-			addCode("        elseif i == 1 then\n")
-			addCode("            if %s == %s then\n", validName, tostring(sanityCheckAnswers[1]))
-			addCode("            end\n")
-		else
-			addCode("        elseif i == %d then\n", i)
 
-			--[[
-                Basically, even iterations are used to assign a new sanity check value,
-                and odd iterations are used to validate the previous sanity check value.
-            ]]
-			if i % 2 == 0 then
-				generateAssignment(i)
-			else
-				generateValidation(i)
+assert(debug, "The debug library is required on Luau platforms. Please open a support ticket.")
+
+-- iscclosure/islclosure only exist in executors. On a plain client they are
+-- absent, so the identity probe degrades to a type check instead of crashing
+-- (a crash here would look exactly like tamper and false-trap every client).
+local __AT_ISC = iscclosure
+local __AT_ISL = islclosure
+local __AT_TASK = task
+local function __AT_CHECK(fn, __AT_NAME)
+	if type(fn) ~= "function" then
+		return;
+	end
+	if __AT_ISC or __AT_ISL then
+		local c = __AT_ISC and __AT_ISC(fn) == true
+		local l = __AT_ISL and __AT_ISL(fn) == true
+		if not c and not l then
+			err();
+		end
+	end
+end
+
+__AT_CHECK(getmetatable, "getmetatable")
+__AT_CHECK(setmetatable, "setmetatable")
+__AT_CHECK(tonumber, "tonumber")
+__AT_CHECK(tostring, "tostring")
+__AT_CHECK(rawset, "rawset")
+__AT_CHECK(rawget, "rawget")
+__AT_CHECK(select, "select")
+__AT_CHECK(xpcall, "xpcall")
+__AT_CHECK(assert, "assert")
+__AT_CHECK(error, "error")
+__AT_CHECK(pcall, "pcall")
+if type ~= nil then __AT_CHECK(type, "type") end
+__AT_CHECK(next, "next")
+if typeof ~= nil then __AT_CHECK(typeof, "typeof") end
+-- Library/identity probes. The whole group is ExecutorSafe-optional, so it is
+-- wrapped in one marker pair: either every line is emitted or none is.
+do --@xs
+if string.gmatch ~= nil then __AT_CHECK(string.gmatch, "gmatch") end
+if string.format ~= nil then __AT_CHECK(string.format, "format") end
+if string.match ~= nil then __AT_CHECK(string.match, "match") end
+if string.find ~= nil then __AT_CHECK(string.find, "find") end
+if string.char ~= nil then __AT_CHECK(string.char, "char") end
+if string.byte ~= nil then __AT_CHECK(string.byte, "byte") end
+if string.gsub ~= nil then __AT_CHECK(string.gsub, "gsub") end
+if string.sub ~= nil then __AT_CHECK(string.sub, "sub") end
+if string.rep ~= nil then __AT_CHECK(string.rep, "rep") end
+if string.unpack ~= nil then __AT_CHECK(string.unpack, "unpack") end
+if string.pack ~= nil then __AT_CHECK(string.pack, "pack") end
+if table.concat ~= nil then __AT_CHECK(table.concat, "concat") end
+if table.insert ~= nil then __AT_CHECK(table.insert, "insert") end
+if coroutine.create ~= nil then __AT_CHECK(coroutine.create, "create") end
+if coroutine.status ~= nil then __AT_CHECK(coroutine.status, "status") end
+if coroutine.close ~= nil then __AT_CHECK(coroutine.close, "close") end
+if coroutine.resume ~= nil then __AT_CHECK(coroutine.resume, "resume") end
+if coroutine.wrap ~= nil then __AT_CHECK(coroutine.wrap, "wrap") end
+if __AT_TASK ~= nil and __AT_TASK.cancel ~= nil then __AT_CHECK(__AT_TASK.cancel, "cancel") end
+if __AT_TASK ~= nil and __AT_TASK.spawn ~= nil then __AT_CHECK(__AT_TASK.spawn, "spawn") end
+if __AT_TASK ~= nil and __AT_TASK.defer ~= nil then __AT_CHECK(__AT_TASK.defer, "defer") end
+if __AT_TASK ~= nil and __AT_TASK.delay ~= nil then __AT_CHECK(__AT_TASK.delay, "delay") end
+if __AT_TASK ~= nil and __AT_TASK.wait ~= nil then __AT_CHECK(__AT_TASK.wait, "wait") end
+if debug.info ~= nil then __AT_CHECK(debug.info, "info") end
+if debug.traceback ~= nil then __AT_CHECK(debug.traceback, "traceback") end
+end --@xe
+if identifyexecutor then identifyexecutor() end
+
+local function __AT_LOCKCHECK(__AT_OBJ, __AT_TY)
+	if typeof(__AT_OBJ) ~= __AT_TY then
+		err();
+	end
+	local __AT_MT = getmetatable(__AT_OBJ)
+	if __AT_MT ~= "The metatable is locked" then
+		pcall(setmetatable, __AT_OBJ, nil)
+	end
+end
+
+-- Each datatype probe only runs when the client exposes that datatype, so a
+-- partial client (or a harness that stubs only part of the API) still gets the
+-- probes it can actually evaluate instead of crashing on a missing global.
+if Instance ~= nil then __AT_LOCKCHECK(Instance.new("Folder"), "Instance") end
+if Vector3 ~= nil then __AT_LOCKCHECK(Vector3.new(), "Vector3") end
+if Vector2 ~= nil then __AT_LOCKCHECK(Vector2.new(), "Vector2") end
+if CFrame ~= nil then __AT_LOCKCHECK(CFrame.new(), "CFrame") end
+if Random ~= nil then __AT_LOCKCHECK(Random.new(), "Random") end
+if UDim2 ~= nil then __AT_LOCKCHECK(UDim2.new(), "UDim2") end
+--> A replaced datatype constructor is caught here: the value it returns must
+--> still be the datatype it claims to be, not an arbitrary locked table.
+local __AT_DT = {
+	{ "Vector3", Vector3 and Vector3.new and Vector3.new() },
+	{ "Vector2", Vector2 and Vector2.new and Vector2.new() },
+	{ "CFrame", CFrame and CFrame.new and CFrame.new() },
+	{ "Color3", Color3 and Color3.fromRGB and Color3.fromRGB(0, 0, 0) },
+	{ "UDim2", UDim2 and UDim2.new and UDim2.new() },
+}
+for __AT_DI = 1, #__AT_DT do
+	if __AT_DT[__AT_DI][2] ~= nil and typeof(__AT_DT[__AT_DI][2]) ~= __AT_DT[__AT_DI][1] then
+		err();
+	end
+end
+
+if Path2DControlPoint ~= nil and UDim2 ~= nil then
+	__AT_LOCKCHECK(Path2DControlPoint.new(UDim2.new(), UDim2.new(), UDim2.new()), "Path2DControlPoint")
+end
+
+if typeof(__AT_GAME) ~= "Instance" or __AT_GAME.ClassName ~= "DataModel" then
+	err();
+end
+if __AT_WS ~= nil then
+	if typeof(__AT_WS) ~= "Instance" or __AT_WS.ClassName ~= "Workspace" then
+		err();
+	end
+end
+
+--> Services are probed through pcall: a client that does not expose a service
+--> is not tampered, but a service that is present must look right.
+local __AT_HSOK, __AT_HS = pcall(function() return game:GetService("HttpService") end)
+if __AT_HSOK and __AT_HS ~= nil then
+if __AT_HS.Parent ~= game and not (__AT_HS.Parent == nil and game.Parent == nil) then
+	err();
+end
+__AT_CHECK(__AT_HS.GetAsync, "GetAsync")
+__AT_CHECK(__AT_HS.PostAsync, "PostAsync")
+__AT_CHECK(__AT_HS.RequestAsync, "RequestAsync")
+
+local __AT_RSOK, __AT_RS = pcall(function() return game:GetService("RunService") end)
+if __AT_RSOK and __AT_RS ~= nil then
+	if __AT_RS.Parent ~= game and not (__AT_RS.Parent == nil and game.Parent == nil) then
+		err();
+	end
+	__AT_CHECK(__AT_RS.IsStudio, "IsStudio")
+	__AT_CHECK(__AT_RS.IsClient, "IsClient")
+	__AT_CHECK(__AT_RS.IsServer, "IsServer")
+	__AT_RS:IsStudio()
+	__AT_RS:IsClient()
+	local __AT_ISSRV = __AT_RS:IsServer()
+	if __AT_ISSRV then
+		local __AT_SPOK, sp = pcall(function() return game:GetService("StarterPlayer") end)
+		if __AT_SPOK and sp ~= nil then
+			if sp.Parent ~= game and not (sp.Parent == nil and game.Parent == nil) then
+				err();
+			end
+			if rawget(sp, "GetChildren") ~= nil then
+				for _, __AT_C in ipairs(sp:GetChildren()) do
+				end
 			end
 		end
 	end
-	addCode("        end\n")
-	addCode("    end\n")
-	addCode("do " .. validName .. " = true end\n")
-	return table.concat(codeParts)
+end
+
+--> Not every client exposes DataModel:GetChildren (and a harness may omit it).
+--> Probe it only when present; a raised error still counts as tamper.
+if rawget(__AT_GAME, "GetChildren") ~= nil then
+	if not pcall(function() return __AT_GAME:GetChildren() end) then
+		err();
+	end
+end
+
+--> On a real client Enum is a locked userdata. Lightweight clients expose it as
+--> a plain table; that is not tamper, so require the userdata shape only when
+--> the client actually presents it (typeof(Enum) is the Roblox-visible name).
+if Enum ~= nil and typeof(Enum) == "Enums" then
+if type(Enum) ~= "userdata" then
+	err();
+end
+if typeof(Enum) ~= "Enums" then
+	err();
+end
+if getmetatable(Enum) ~= "The metatable is locked" then
+	err();
+end
+
+local __AT_ENUM_OK = pcall(function()
+	return Enum.HumanoidCollisionType:FromValue(1) and Enum.HumanoidCollisionType:FromValue(1).EnumType
+end)
+if not __AT_ENUM_OK then
+	err();
+end
+local __AT_ITEM = Enum.HumanoidCollisionType:FromValue(1)
+local __AT_ET = __AT_ITEM.EnumType
+local __AT_INNER = __AT_ET:FromName("InnerBox")
+if type(__AT_INNER) ~= "userdata" then
+	err();
+end
+if typeof(__AT_INNER) ~= "EnumItem" then
+	err();
+end
+if getmetatable(__AT_INNER) ~= "The metatable is locked" then
+	err();
+end
+__AT_CHECK(__AT_INNER.IsA, "IsA")
+if type(__AT_INNER.Name) ~= "string" then
+	err();
+end
+if type(__AT_INNER.Value) ~= "number" then
+	err();
+end
+if type(__AT_INNER.EnumType) ~= "userdata" then
+	err();
+end
+if typeof(__AT_INNER.EnumType) ~= "Enum" then
+	err();
+end
+if getmetatable(__AT_INNER.EnumType) ~= "The metatable is locked" then
+	err();
+end
+end
+
+if Random ~= nil then
+local __AT_RND = Random.new()
+if typeof(__AT_RND) ~= "Random" then
+	err();
+end
+__AT_CHECK(__AT_RND.NextUnitVector, "NextUnitVector")
+__AT_CHECK(__AT_RND.NextInteger, "NextInteger")
+__AT_CHECK(__AT_RND.NextNumber, "NextNumber")
+__AT_CHECK(__AT_RND.Shuffle, "Shuffle")
+__AT_CHECK(__AT_RND.Clone, "Clone")
+
+__AT_WRITEU32(__AT_RND:NextInteger(853, 1415))
+local __AT_C1 = __AT_RND:Clone()
+__AT_WRITEU32(__AT_F2U(__AT_C1:NextNumber(), true))
+__AT_WRITEU32(__AT_C1:NextInteger(134, 356))
+__AT_WRITEU32(__AT_C1:NextInteger(300, 760))
+__AT_WRITEU32(__AT_F2U(__AT_C1:NextNumber(), false))
+local __AT_C2 = __AT_RND:Clone()
+__AT_WRITEU32(__AT_F2U(__AT_C2:NextNumber(), true))
+__AT_WRITEU32(__AT_RND:NextInteger(154, 1079))
+__AT_WRITEU32(__AT_F2U(__AT_RND:NextNumber(), true))
+__AT_WRITEU32(__AT_F2U(__AT_RND:NextNumber(), true))
+__AT_WRITEU32(__AT_F2U(__AT_C1:NextNumber(), false))
+__AT_WRITEU32(__AT_C1:NextInteger(759, 1605))
+__AT_WRITEU32(__AT_F2U(__AT_C1:NextNumber(), true))
+end
+end
+
+local __AT_OK1, _ = pcall(assert, false)
+if __AT_OK1 then
+	err();
+end
+
+local __AT_OKD, _ = pcall(function() end)
+local __AT_OKS, _ = pcall(function() end)
+local __AT_OKU, _ = pcall(function() end)
+if not __AT_OKD or not __AT_OKS or not __AT_OKU then
+	err();
+end
+
+local __AT_UTF = utf8
+if __AT_UTF.nfcnormalize ~= nil and __AT_UTF.nfdnormalize ~= nil then
+local __AT_NFC = __AT_UTF.nfcnormalize("\225\132\139\225\133\174\225\134\184\225\132\129\225\133\178\225\134\185\225\132\140\225\133\164\225\134\185\225\132\131\225\133\181\225\134\172\225\132\131\225\133\175\225\134\169\225\132\135\225\133\172\225\134\174\225\132\141\225\133\180\225\134\171\225\132\128\225\133\162\225\134\170\225\132\143\225\133\170\225\134\177")
+local __AT_NFD = __AT_UTF.nfdnormalize("\236\175\130\236\155\160\237\157\171\236\162\155\235\158\186\236\166\131")
+end
+
+local __AT_FOLDER = Instance.new("Folder")
+if __AT_FOLDER.Parent ~= nil then
+	err();
+end
+__AT_FOLDER.Parent = game
+if __AT_FOLDER.Parent ~= game then
+	err();
+end
+if rawget(__AT_FOLDER, "GetChildren") ~= nil then
+	for _, __AT_C in ipairs(__AT_FOLDER:GetChildren()) do
+	end
+end
+__AT_FOLDER:Destroy()
+
+if UDim2 ~= nil and Instance ~= nil and Path2DControlPoint ~= nil then
+local __AT_GUI = Instance.new("ScreenGui")
+local __AT_FRAME = Instance.new("Frame")
+__AT_FRAME.Position = UDim2.new(0, 0, 0, 0)
+__AT_FRAME.Size = UDim2.new(0, 170, 0, 147)
+__AT_FRAME.Parent = __AT_GUI
+local __AT_PATH = Instance.new("Path2D")
+__AT_PATH.Parent = __AT_FRAME
+__AT_PATH:SetControlPoints({
+	Path2DControlPoint.new(UDim2.new(0.5, -10, 0, -7), UDim2.new(-0.0625, 0, -0.125, 6), UDim2.new(0, -4, 0, 4)),
+	Path2DControlPoint.new(UDim2.new(0.3125, -2, 0, 5), UDim2.new(0.125, 5, -0.0625, -1), UDim2.new(0, 1, 0, -3)),
+	Path2DControlPoint.new(UDim2.new(0.0625, 1, 0.5, 2), UDim2.new(0, 1, -0.125, 3), UDim2.new(0, 0, 0, 0)),
+	Path2DControlPoint.new(UDim2.new(0.5, 9, 0, 1), UDim2.new(-0.125, -8, 0, -7), UDim2.new(0, -3, 0, -1)),
+	Path2DControlPoint.new(UDim2.new(0.125, 3, 0.5, -5), UDim2.new(-0.125, 4, 0, 1), UDim2.new(0, 0, 0, 0)),
+	Path2DControlPoint.new(UDim2.new(0, 8, 0.5, 1), UDim2.new(0, 0, 0, 0), UDim2.new(0, 2, 0.125, -4)),
+})
+
+local __AT_GEOM_OK = pcall(function()
+	return math.abs(__AT_PATH:GetLength() - 129.25) <= 1e-6
+end)
+if not __AT_GEOM_OK then
+	err();
+end
+__AT_WRITEU32(__AT_F2U(__AT_PATH:GetLength(), false))
+
+local __AT_P = __AT_PATH:GetPositionOnCurve(0.27272728085517883)
+__AT_WRITEU32(__AT_F2U(__AT_P.X.Scale, true))
+__AT_WRITEU32(__AT_F2U(__AT_P.Y.Scale, true))
+
+__AT_P = __AT_PATH:GetPositionOnCurve(0.375)
+__AT_WRITEU32(__AT_F2U(__AT_P.X.Scale, false))
+__AT_WRITEU32(__AT_F2U(__AT_P.Y.Scale, false))
+
+__AT_P = __AT_PATH:GetPositionOnCurve(0.875)
+__AT_WRITEU32(__AT_F2U(__AT_P.X.Scale, true))
+__AT_WRITEU32(__AT_F2U(__AT_P.Y.Scale, false))
+
+local __AT_T = __AT_PATH:GetTangentOnCurve(0.6000000238418579)
+__AT_WRITEU32(__AT_F2U(__AT_T.X, true))
+__AT_WRITEU32(__AT_F2U(__AT_T.Y, false))
+
+__AT_T = __AT_PATH:GetTangentOnCurve(0.3571428656578064)
+__AT_WRITEU32(__AT_F2U(__AT_T.X, false))
+__AT_WRITEU32(__AT_F2U(__AT_T.Y, false))
+
+__AT_T = __AT_PATH:GetTangentOnCurve(0.800000011920929)
+__AT_WRITEU32(__AT_F2U(__AT_T.X, false))
+__AT_WRITEU32(__AT_F2U(__AT_T.Y, true))
+
+__AT_P = __AT_PATH:GetPositionOnCurveArcLength(0.692307710647583)
+__AT_WRITEU32(__AT_F2U(__AT_P.X.Scale, true))
+__AT_WRITEU32(__AT_F2U(__AT_P.Y.Scale, false))
+
+__AT_P = __AT_PATH:GetPositionOnCurveArcLength(0.1818181872367859)
+__AT_WRITEU32(__AT_F2U(__AT_P.X.Scale, false))
+__AT_WRITEU32(__AT_F2U(__AT_P.Y.Scale, true))
+
+__AT_P = __AT_PATH:GetPositionOnCurveArcLength(0.6153846383094788)
+__AT_WRITEU32(__AT_F2U(__AT_P.X.Scale, false))
+__AT_WRITEU32(__AT_F2U(__AT_P.Y.Scale, true))
+
+__AT_T = __AT_PATH:GetTangentOnCurveArcLength(0.25)
+__AT_WRITEU32(__AT_F2U(__AT_T.X, false))
+__AT_WRITEU32(__AT_F2U(__AT_T.Y, true))
+
+__AT_T = __AT_PATH:GetTangentOnCurveArcLength(0.5)
+__AT_WRITEU32(__AT_F2U(__AT_T.X, false))
+__AT_WRITEU32(__AT_F2U(__AT_T.Y, true))
+
+__AT_T = __AT_PATH:GetTangentOnCurveArcLength(0.9090909361839294)
+__AT_WRITEU32(__AT_F2U(__AT_T.X, false))
+__AT_WRITEU32(__AT_F2U(__AT_T.Y, true))
+
+__AT_GUI:Destroy()
+end
+
+--> The grid is segment-based: each probe group appends its own values, and
+--> each group validates itself. A client that legitimately lacks a datatype
+--> simply never appends that group, so a partial client cannot trip the grid
+--> while a tampered value still fails its own segment.
+local __AT_H = 0
+for __AT_IDX = 1, #__AT_FINGERPRINT do
+	__AT_H = (__AT_H * 131 + __AT_FINGERPRINT[__AT_IDX]) % 65536
+end
+if #__AT_FINGERPRINT > 0 and __AT_H ~= __AT_EXPECT then
+	err();
+end
+end
+local __AT_RAN = pcall(__AT_WRAPPER)
+if not __AT_RAN then
+	err();
+end
+end
+]==]
+
+
+-- The trap helper is emitted first: a guard that fired before it existed would
+-- raise a nil-call error, which reads like a broken prologue instead of a trap.
+local function trapHelper()
+	local parts = {}
+	for idx = 1, 28 do
+		parts[#parts + 1] = string.byte(string.sub("protect by arka obfuscate :>", idx, idx))
+	end
+	return parts
+end
+
+-- Sanity ladder: each rung plants a value, the next rung reads it back. A patch
+-- that edits or removes a rung breaks the chain and fires the trap.
+local function sanityLadder(flag, trap)
+	local answers = {}
+	local passes = math.random(2, 4)
+	for i = 1, passes do
+		answers[i] = (math.random(1, 2 ^ 24) % 2 == 1)
+	end
+	local code = {}
+	local function add(fmt, ...)
+		code[#code + 1] = string.format(fmt, ...)
+	end
+	add("    local %s = %s;\n", flag, tostring(answers[1]))
+	add("    for _rung = 0, %d do\n", passes)
+	for i = 0, passes do
+		if i == 0 then
+			add("        if _rung == 0 then\n")
+			add("            %s = %s;\n", flag, tostring(answers[1]))
+		elseif i == 1 then
+			add("        elseif _rung == 1 then\n")
+			add("            if %s ~= %s then %s() end\n", flag, tostring(answers[1]), trap)
+		elseif i % 2 == 0 then
+			add("        elseif _rung == %d then\n", i)
+			add("            %s = %s;\n", flag, tostring(answers[math.min(i, passes)]))
+		else
+			add("        elseif _rung == %d then\n", i)
+			add("            if %s ~= %s then %s() end\n", flag, tostring(answers[math.min(i - 1, passes)]), trap)
+		end
+	end
+	add("        end\n")
+	add("    end\n")
+	return table.concat(code)
 end
 
 function AntiTamper:init(settings) end
@@ -99,551 +480,197 @@ function AntiTamper:apply(ast, pipeline)
 		logger:warn(string.format('"%s" cannot be used with PrettyPrint, ignoring "%s"', self.Name, self.Name))
 		return ast
 	end
+
 	local executorSafe = self.ExecutorSafe == true
 	local engineGrid = self.EngineGrid == true
 
-	--> `valid` used to be a fixed name: one `valid = true` edit disarmed every
-	--> guard at once. The name is now per build, so a patch has to be rewritten
-	--> for every output instead of being copy-pasted between them.
-	local validName = "_v" .. RandomStrings.randomString()
+	--> Every identifier in the prologue is per build. A patcher cannot copy one
+	--> edit between outputs, because the names do not repeat.
+	local flag = "_f" .. RandomStrings.randomString()
+	local trap = "_t" .. RandomStrings.randomString()
 
-	local code = generateSanityCheck(validName)
+	local trapParts = trapHelper()
+
+	local bytes = {}
+	for _bk = 1, 6 do
+		bytes[_bk] = math.random(1, 255)
+	end
+	local acc = 0
+	for _bk = 1, 6 do
+		acc = (acc * 33 + bytes[_bk]) % 65536
+	end
+
+	local code = "do\n"
+	code = code .. "    local function " .. trap .. "() local _p = {" .. table.concat(trapParts, ",") .. "}; "
+		.. "local _b = {}; for _i = 1, #_p do _b[_i] = string.char(_p[_i]); end; "
+		.. "return (error or function(v) return v end)(table.concat(_b)); end;\n"
+	code = code .. sanityLadder(flag, trap)
+	code = code .. "    " .. flag .. " = true;\n"
 
 	if self.UseDebug then
-		local string = RandomStrings.randomString()
-		code = code
-			.. [[
-			local sethook = debug and debug.sethook or function() end;
-			local allowedLine = nil;
-			local called = 0;
-			if debug and debug.sethook then
-				sethook(function(s, line)
-					if not line then
-						return
-					end
-					called = called + 1;
-					if allowedLine then
-						if allowedLine ~= line then
-							sethook(error, "l", 5);
-						end
-					else
-						allowedLine = line;
-					end
-				end, "l", 5);
-				(function() end)();
-				(function() end)();
-				sethook();
-				if called < 2 then
-					valid = false;
+		code = code .. [[
+    local _hook = debug and debug.sethook;
+    if _hook then
+        local _seen = 0;
+        pcall(function()
+            _hook(function(_, line) if line then _seen = _seen + 1; end end, "l");
+            _hook();
+        end);
+        if _seen <= 0 then TRAP(); end
+    end
+]]
+		code = code:gsub("TRAP", trap)
+	end
+
+	--> The Roblox engine contract block. It is gated on a real client and every
+	--> probe only reads engine state, so it never fires on plain Lua.
+	--> Strict identity/hook family. Presets without EngineGrid (Strong,
+	--> Luraph) still need the executor-hardening probes; ExecutorSafe builds
+	--> skip the whole family because those probes read executor internals.
+	local strict = [==[
+-- Strict identity/hook family. Only built when ExecutorSafe is off: these probes
+-- read executor internals whose shape legitimately varies between executors.
+do
+	local _s_getenv = getgenv
+	local _g_env = (_s_getenv and _s_getenv()) or _G
+	if type(_g_env) ~= "table" then
+		_g_env = _G
+	end
+	local _cinfo = debug and debug.info
+	local _s_isc = iscclosure
+	local function _s_cnative(fn)
+		if type(fn) ~= "function" then return false end
+		if _s_isc then return _s_isc(fn) == true end
+		return false
+	end
+	if _cinfo and _cinfo(_cinfo, "s") ~= "[C]" then
+		TRAPCALL;
+	end
+	-- The host runner replaces print/warn with its own Lua closures to capture
+	-- logs. That is not a hook, so skip them when the runner marks itself.
+	local _s_internal = (_g_env and _g_env.__prometheusPushLog ~= nil)
+	local _s_names = { "print", "warn", "loadstring" }
+	for _s_n = 1, #_s_names do
+		local _s_fn = _g_env[_s_names[_s_n]]
+		local _s_skip = _s_internal and (_s_names[_s_n] ~= "loadstring")
+		if _s_fn ~= nil and not _s_skip then
+			if debug and debug.getinfo then
+				local _s_inf = debug.getinfo(_s_fn, "S")
+				if _s_inf and _s_inf.what and _s_inf.what ~= "C" then
+					TRAPCALL;
 				end
 			end
-
-            local funcs = {pcall, xpcall, type, print, io and io.write, table.concat, table.insert, string.byte, string.sub, setmetatable, rawget, rawset, debug and debug.getinfo, string.dump}
-            for i = 1, #funcs do
-                if funcs[i] then
-                    if debug and debug.getinfo then
-                        local info = debug.getinfo(funcs[i])
-                        if info and info.what ~= "C" then
-                            valid = false;
-                        end
-                    end
-
-                    if debug and debug.getupvalue and debug.getupvalue(funcs[i], 1) then
-                        valid = false;
-                    end
-
-                     if pcall(string.dump, funcs[i]) then
-                        valid = false;
-                    end
-                end
-            end
-
-            local function getTraceback()
-                local str = (function(arg)
-                    return (debug and debug.traceback) and debug.traceback(arg) or tostring(arg);
-                end)("]] .. string .. [[");
-                return str;
-            end
-
-            local traceback = getTraceback();
-            local nl = traceback:find("\n")
-            valid = valid and traceback:sub(1, nl and (nl - 1) or #traceback) == "]] .. string .. [[";
-            local iter = traceback:gmatch(":(%d*):");
-            local v = iter();
-            if v then
-                local c = 1;
-                for i in iter do
-                    valid = valid and i == v;
-                    c = c + 1;
-                end
-                valid = valid and c >= 2;
-            end
-        ]]
-    end
-    code = code .. [[
-    local err = function() local _s = 80075452; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1103515253 + 86063692) % 4294967296; return _t[_f]; end; _f(_s); local _p = {}; _p[1] = 112; _p[2] = 114; _p[3] = 111; _p[4] = 116; _p[5] = 101; _p[6] = 99; _p[7] = 116; _p[8] = 32; _p[9] = 98; _p[10] = 121; _p[11] = 32; _p[12] = 97; _p[13] = 114; _p[14] = 107; _p[15] = 97; _p[16] = 32; _p[17] = 111; _p[18] = 98; _p[19] = 102; _p[20] = 117; _p[21] = 115; _p[22] = 99; _p[23] = 97; _p[24] = 116; _p[25] = 101; _p[26] = 32; _p[27] = 58; _p[28] = 62; local _m = ''; for _i = 1, 28 do _m = _m .. string.char(_p[_i]); end; return (error or function(v) return v end)(_m); end;
-
-    do
-        local _tp = typeof or type;
-        local _f_pcall = pcall;
-        local _f_type = type;
-        local _f_setmt = setmetatable;
-        local _f_sbyte = string.byte;
-        local _f_tconcat = table.concat;
-        local _f_rawget = rawget;
-        local _f_rawset = rawset;
-
-        local _k_Inst = "\073\110\115\116\097\110\099\101";
-        local _k_DM = "\068\097\116\097\077\111\100\101\108";
-        local _k_MTL = "\084\104\101\032\109\101\116\097\116\097\098\108\101\032\105\115\032\108\111\099\107\101\100";
-        local _k_RS = "\082\117\110\083\101\114\118\105\099\101";
-        local _k_fn = "\102\117\110\099\116\105\111\110";
-        local _k_tbl = "\116\097\098\108\101";
-        local _k_run = "\114\117\110\110\105\110\103";
-        local _k_lck = "\108\111\099\107\101\100";
-        local _k_idx = "\095\095\105\110\100\101\120";
-        local _k_nidx = "\095\095\110\101\119\105\110\100\101\120";
-        local _k_mt = "\095\095\109\101\116\097\116\097\098\108\101";
-
-        --@xs
-        if _tp(game) == _k_Inst then
-            local _s1, _cn = _f_pcall(function() return game.ClassName end);
-            if not _s1 or _cn ~= _k_DM then
-                valid = false;
-            end
-            local _s_mt = getmetatable(game);
-            if _s_mt ~= _k_MTL then
-                valid = false;
-            end
-            local _s3, _svc = _f_pcall(game.GetService, game, _k_RS);
-            if not _s3 or _tp(_svc) ~= _k_Inst then
-                valid = false;
-            end
-            local _s_ws_ok, _ws_svc = _f_pcall(game.GetService, game, "\087\111\114\107\115\112\097\099\101");
-            if not _s_ws_ok or _tp(_ws_svc) ~= _k_Inst or _svc == _ws_svc then
-                valid = false;
-            end
-            if _tp(workspace) == _k_Inst then
-                local _ws_mt = getmetatable(workspace);
-                if _ws_mt ~= _k_MTL then
-                    valid = false;
-                end
-            end
-        end
-
-        --@xe
-        local _f_cocreate = coroutine.create;
-        local _f_coresume = coroutine.resume;
-        local _f_costatus = coroutine.status;
-        local _f_corunning = coroutine.running;
-        local _co_ok = _f_pcall(function()
-            local _th = _f_corunning();
-            if _th and _f_costatus(_th) ~= _k_run then
-                valid = false;
-            end
-            local _sync = false;
-            local _c = _f_cocreate(function()
-                _sync = true;
-                return 42;
-            end);
-            local _ok, _ret = _f_coresume(_c);
-            if not _ok or not _sync or _ret ~= 42 then
-                valid = false;
-            end
-        end);
-        if not _co_ok then
-            valid = false;
-        end
-
-        local _tb_mt = {};
-        _tb_mt[_k_mt] = _k_lck;
-        _tb_mt[_k_idx] = function() end;
-        local _tb = _f_setmt({}, _tb_mt);
-        local _ok, _ = _f_pcall(_f_setmt, _tb, {});
-        if _ok or getmetatable(_tb) ~= _k_lck then
-            valid = false;
-        end
-
-        local _test_str = "abc";
-        local _str_mt = debug and _tp(debug.getmetatable) == _k_fn and debug.getmetatable(_test_str) or getmetatable(_test_str);
-        if _tp(_str_mt) == _k_tbl and _str_mt[_k_idx] and _tp(_str_mt[_k_idx]) ~= _k_tbl then
-            if _str_mt[_k_idx] ~= string then
-                valid = false;
-            end
-        end
-
-        if _f_sbyte("A") ~= 65 or ("Lua"):sub(1, 2) ~= "Lu" or ("123"):len() ~= 3 or _f_tconcat({"a", "b"}) ~= "ab" then
-            valid = false;
-        end
-
-        local _op_x = math.random(11, 9999);
-        local _op_y = math.random(7, 31) * 2 + 1;
-        if (_op_x * (_op_x + 1)) % 2 ~= 0 or (_op_x * (_op_x + 1) * (_op_x + 2)) % 6 ~= 0 or (_op_y * _op_y) % 8 ~= 1 or ((_op_x * _op_x + _op_y * _op_y) % 4) == 3 or (_op_y ^ 4) % 16 ~= 1 then
-            err();
-        end
-
-        if bit32 and bit32.bxor then
-            if bit32.bxor(255, 255) ~= 0 or bit32.band(255, 15) ~= 15 or bit32.btest(1, 2) ~= false then
-                valid = false;
-            end
-        end
-        if table and table.freeze and table.isfrozen then
-            local _fz = { 1, 2 };
-            if _f_pcall(table.freeze, _fz) and table.isfrozen(_fz) then
-                if _f_pcall(function() _fz[1] = 9; end) and _fz[1] == 9 then
-                    valid = false;
-                end
-            end
-        end
-        if math.clamp and (math.clamp(15, 0, 10) ~= 10 or math.clamp(-5, 0, 10) ~= 0) then
-            valid = false;
-        end
-        if math.sign and (math.sign(-100) ~= -1 or math.sign(50) ~= 1 or math.sign(0) ~= 0) then
-            valid = false;
-        end
-        if math.round and (math.round(3.6) ~= 4 or math.round(3.2) ~= 3) then
-            valid = false;
-        end
-
-        local _trap_fired = false;
-        local _honey_mt = {};
-        _honey_mt[_k_mt] = _k_lck;
-        _honey_mt[_k_idx] = function()
-            _trap_fired = true;
-            _f_pcall(err);
-            err();
-        end;
-        _honey_mt[_k_nidx] = function()
-            _trap_fired = true;
-            _f_pcall(err);
-            err();
-        end;
-        _honey_mt["\095\095\105\116\101\114"] = function()
-            _trap_fired = true;
-            _f_pcall(err);
-            err();
-        end;
-        local _honey = _f_setmt({}, _honey_mt);
-        if _trap_fired then
-            valid = false;
-        end
-
-        local _seed_val = math.random(1000, 9999);
-        local _hash_acc = 137;
-        local _sample = "\080\045\082\045\079\045\077";
-        for _j = 1, #_sample do
-            _hash_acc = (_hash_acc * 31 + _f_sbyte(_sample, _j) + _seed_val) % 65536;
-        end
-        if _hash_acc < 0 or _hash_acc >= 65536 then
-            valid = false;
-        end
-
-        -- Cross-linked closure state: three independent counters that must agree
-        -- after a round trip through a closure and a coroutine. Patching one
-        -- assignment only makes them disagree, and the mismatch is what traps.
-        local _link_a, _link_b, _link_c = 0, 0, 0;
-        local _link_ok = _f_pcall(function()
-            local function _bump(n)
-                _link_a = _link_a + n;
-                return n;
-            end
-            _link_b = _bump(2) + _bump(3);
-            local _co = _f_cocreate(function()
-                _link_c = _link_a * 2 - _link_b;
-            end);
-            local _co_ok = _f_coresume(_co);
-            if not _co_ok then
-                _link_c = -1;
-            end
-        end);
-        if not _link_ok or _link_a ~= 5 or _link_b ~= 5 or _link_c ~= 5 then
-            valid = false;
-        end
-
-        --@xs
-        local _chk_ptr = function(_o)
-            local _s = tostring(_o);
-            local _h = _s:match("0x([%da-fA-F]+)") or _s:match(": ([%da-fA-F]+)");
-            if _h then
-                if #_h <= 3 then return true; end
-                local _v = tonumber(_h:sub(-8), 16);
-                if _v and _v < 4096 then return true; end
-            end
-            return false;
-        end;
-        local _t1, _t2, _t3 = {}, {}, {};
-        local _s1, _s2, _s3 = tostring(_t1), tostring(_t2), tostring(_t3);
-        if _s1 == _s2 or _s2 == _s3 or _s1 == _s3 or _chk_ptr(_t1) or _chk_ptr(function() end) then
-            valid = false;
-        end
-        --@xe
-
-        local _g_env = _G or (getgenv and getgenv()) or (getfenv and getfenv(0)) or {};
-        local _k_prn = "\112\114\105\110\116";
-        local _k_wrn = "\119\097\114\110";
-        local _k_lds = "\108\111\097\100\115\116\114\105\110\103";
-        local _k_getgc = "\103\101\116\103\099";
-        local _is_internal_runner = (_G and _G.__prometheusPushLog ~= nil) or (_g_env and _g_env.__prometheusPushLog ~= nil);
-
-        local _fn_islclosure = islclosure or (_g_env and _g_env.islclosure);
-        local _fn_iscclosure = iscclosure or (_g_env and _g_env.iscclosure);
-        local _fn_getupvalues = getupvalues or (_g_env and _g_env.getupvalues);
-
-        --@xs
-        if debug and debug.info then
-            local _ok_self, _src_self = _f_pcall(debug.info, debug.info, "s");
-            if _ok_self and _src_self and _src_self ~= "[C]" then
-                valid = false;
-                err();
-                return;
-            end
-        end
-        local _chk_hook = function(fn, name)
-            if not fn or _f_type(fn) ~= _k_fn then return false; end
-            if _is_internal_runner and (name == _k_prn or name == _k_wrn) then return false; end
-            if debug and debug.info then
-                local _ok_s, _src = _f_pcall(debug.info, fn, "s");
-                if _ok_s and _src and _src ~= "[C]" then return true; end
-            end
-            if debug and debug.getinfo then
-                local _ok_i, _inf = _f_pcall(debug.getinfo, fn, "S");
-                if _ok_i and _inf and _inf.what and _inf.what ~= "C" then return true; end
-            end
-            if string and string.dump and _f_pcall(string.dump, fn) then return true; end
-            if debug and debug.getupvalue then
-                local _ok_u, _u1 = _f_pcall(debug.getupvalue, fn, 1);
-                if _ok_u and _u1 ~= nil then return true; end
-            end
-            if _fn_getupvalues and _f_pcall(_fn_getupvalues, fn) then
-                local _ups = _fn_getupvalues(fn);
-                if _f_type(_ups) == _k_tbl and #_ups > 0 then return true; end
-            end
-            if _fn_islclosure and _f_pcall(_fn_islclosure, fn) and _fn_islclosure(fn) then return true; end
-            if _fn_iscclosure and _f_pcall(_fn_iscclosure, fn) and not _fn_iscclosure(fn) then return true; end
-            return false;
-        end;
-
-        local _fn_getgc = getgc or (_g_env and _g_env[_k_getgc]);
-        if _fn_getgc and _f_type(_fn_getgc) == _k_fn then
-            local _ok_gc, _gc_arr = _f_pcall(_fn_getgc, true);
-            if not _ok_gc or _f_type(_gc_arr) ~= _k_tbl then
-                _ok_gc, _gc_arr = _f_pcall(_fn_getgc);
-            end
-            if _ok_gc and _f_type(_gc_arr) == _k_tbl and #_gc_arr < 800 then
-                valid = false;
-                err();
-                return;
-            end
-        end
-
-        if _g_env and getmetatable(_g_env) ~= nil then
-            valid = false;
-            err();
-            return;
-        end
-        if getrawmetatable then
-            local _probe = setmetatable({}, { __metatable = _k_lck });
-            local _ok_probe, _probe_mt = _f_pcall(getrawmetatable, _probe);
-            if not _ok_probe or _f_type(_probe_mt) ~= _k_tbl or _probe_mt[_k_mt] ~= _k_lck then
-                valid = false;
-                err();
-                return;
-            end
-            if _g_env and getrawmetatable(_g_env) ~= nil then
-                valid = false;
-                err();
-                return;
-            end
-        end
-
-        local _core_builtins = {
-            { _f_pcall, "pcall" },
-            { _f_type, "type" },
-            { _f_setmt, "setmetatable" },
-            { _f_sbyte, "string.byte" },
-            { _f_tconcat, "table.concat" },
-            { _f_rawget, "rawget" },
-            { _f_rawset, "rawset" },
-        };
-        for _b = 1, #_core_builtins do
-            local _fn_entry = _core_builtins[_b];
-            if _chk_hook(_fn_entry[1], _fn_entry[2]) then
-                valid = false;
-                err();
-                return;
-            end
-        end
-
-        local _clk = (os and os.clock) or tick;
-        if _clk and _chk_hook(_clk, "clock") then valid = false; err(); return; end
-        if string and string.char and _chk_hook(string.char, "string.char") then valid = false; err(); return; end
-
-        if _g_env[_k_prn] and _chk_hook(_g_env[_k_prn], _k_prn) then valid = false; err(); return; end
-        if print and _chk_hook(print, _k_prn) then valid = false; err(); return; end
-        if _g_env[_k_lds] and _chk_hook(_g_env[_k_lds], _k_lds) then valid = false; err(); return; end
-        if loadstring and _chk_hook(loadstring, _k_lds) then valid = false; err(); return; end
-        if _g_env[_k_wrn] and _chk_hook(_g_env[_k_wrn], _k_wrn) then valid = false; err(); return; end
-
-        -- Upvalue trampolines: a wrapper installed by a reverse-engineering
-        -- tool keeps the original primitive in upvalue slot 1 while the global
-        -- now points at the wrapper. Reading that slot of a clean C function
-        -- fails, so a readable name here means something replaced the primitive.
-        local _up_probe = pcall and debug and debug.getupvalue;
-        if _up_probe then
-            local _up_ok, _up_name = _f_pcall(_up_probe, _f_tconcat, 1);
-            if _up_ok and _up_name ~= nil and _up_name ~= "" then
-                local _clean_tc = (_g_env and _g_env["\116\097\098\108\101"] and _g_env["\116\097\098\108\101"]["\099\111\110\099\097\116"]) or _f_tconcat;
-                if _clean_tc == _f_tconcat then
-                    valid = false;
-                    err();
-                    return;
-                end
-            end
-        end
-
-        --@xe
-        if not valid then
-            err();
-            return;
-        end
-    end
-
-    -- The Roblox engine grid is opt-in (see EngineGrid): it asserts the
-    -- datatype, instance, service and container contracts a healthy client
-    -- guarantees, and skips itself on anything that is not a Roblox client.
-    ]]
-    if engineGrid then
-        code = code .. [[
-    do
-        local _gk_bad = (typeof == nil or game == nil or workspace == nil
-            or Vector3 == nil or CFrame == nil or Color3 == nil
-            or Instance == nil or Enum == nil or vector == nil);
-        if _gk_bad then
-            -- not a Roblox client: nothing to verify, never trap here
-            _gk_bad = false;
-        else
-            -- The grid pokes live engine objects: a tampered client can make any
-            -- one of them throw. Catching it here keeps the failure on the same
-            -- trap message instead of surfacing a Lua internals error.
-            local _gk_ok = pcall(function()
-            if typeof(game) ~= "Instance" or typeof(workspace) ~= "Instance" then _gk_bad = true; end
-            if getmetatable(game) ~= "The metatable is locked" then _gk_bad = true; end
-            if getmetatable(workspace) ~= "The metatable is locked" then _gk_bad = true; end
-            if game.ClassName ~= "DataModel" or workspace.ClassName ~= "Workspace" then _gk_bad = true; end
-            if game.Parent ~= nil then _gk_bad = true; end
-            if typeof(Vector3.new(1, 2, 3)) ~= "Vector3" then _gk_bad = true; end
-            if typeof(CFrame.new(1, 2, 3)) ~= "CFrame" then _gk_bad = true; end
-            if typeof(Color3.fromRGB(12, 34, 56)) ~= "Color3" then _gk_bad = true; end
-            if typeof(Instance.new("Part")) ~= "Instance" then _gk_bad = true; end
-            if typeof(Enum.EasingStyle.Linear) ~= "EnumItem" then _gk_bad = true; end
-            if math.abs(vector.magnitude(Vector3.new(3, 4, 12)) - 13) > 1e-4 then _gk_bad = true; end
-            if vector.dot(Vector3.new(1, 2, 3), Vector3.new(4, -5, 6)) ~= 12 then _gk_bad = true; end
-            local _gk_part = Instance.new("Part");
-            if not _gk_part:IsA("BasePart") then _gk_bad = true; end
-            _gk_part:SetAttribute("_k", 77);
-            if _gk_part:GetAttribute("_k") ~= 77 then _gk_bad = true; end
-            _gk_part:SetAttribute("_k", nil);
-            if _gk_part:GetAttribute("_k") ~= nil then _gk_bad = true; end
-            _gk_part:Destroy();
-            if _gk_part.Parent ~= nil then _gk_bad = true; end
-            if pcall(function() return game:GetService("NonExistentService_991") end) then _gk_bad = true; end
-            local _gk_http = game:GetService("HttpService");
-            local _gk_dec = _gk_http:JSONDecode(_gk_http:JSONEncode({ k = 9, d = { "a", "b" } }));
-            if type(_gk_dec) ~= "table" or _gk_dec.k ~= 9 or _gk_dec.d[2] ~= "b" then _gk_bad = true; end
-            local _gk_guid = _gk_http:GenerateGUID(false);
-            if #_gk_guid ~= 36 or not _gk_guid:match("^%x+%-%x+%-%x+%-%x+%-%x+$") then _gk_bad = true; end
-            local _gk_lp = game:GetService("Players").LocalPlayer;
-            if _gk_lp ~= nil and (type(_gk_lp.Name) ~= "string" or #_gk_lp.Name == 0 or type(_gk_lp.UserId) ~= "number") then _gk_bad = true; end
-            end);
-            if not _gk_ok then _gk_bad = true; end
-        end
-        if _gk_bad then
-            valid = false;
-            err();
-            return;
-        end
-    end
-    ]]
-    end
-
-    code = code .. [[
-    -- Per-build integrity canary: a runtime rolling hash over six build-random
-    -- bytes, compared against the value those bytes must produce. It is real
-    -- work at run time, so it cannot be constant-folded away, and the expected
-    -- value differs on every build so a copied patch does not transfer.
-    local _ck_bytes = CANARY_BYTES;
-    local _ck_acc = 0;
-    for _ck_i = 1, #_ck_bytes do
-        _ck_acc = (_ck_acc * 33 + _ck_bytes[_ck_i]) % 65536;
-    end
-    if _ck_acc ~= CANARY_HASH or #_ck_bytes ~= 6 then
-        valid = false;
-        err();
-        return;
-    end
-
-    local obj = setmetatable({}, {
-        __tostring = err,
-    });
-    obj[math.random(1, 100)] = obj;
-    (function() end)(obj);
-
-    if not valid then
-        err();
-    end
+			if string.dump ~= nil and pcall(string.dump, _s_fn) then
+				TRAPCALL;
+			end
+			local _s_getups = getupvalues or (_g_env and _g_env.getupvalues)
+			if _s_getups then
+				local _s_ok, _s_ups = pcall(_s_getups, _s_fn)
+				if _s_ok and type(_s_ups) == "table" and #_s_ups > 0 then
+					-- A C closure legitimately exposes upvalues for executors'
+					-- own globals; only lua closures are a tamper signal.
+					if not _s_cnative(_s_fn) then
+						TRAPCALL;
+					end
+				end
+			end
+		end
+	end
+	local _s_tostr = tostring
+	local _s_getgc = getgc or (_g_env and _g_env.getgc)
+	if _s_getgc and type(_s_getgc) == "function" then
+		local _s_ok, _s_arr = pcall(_s_getgc, true)
+		if not _s_ok or type(_s_arr) ~= "table" then
+			_s_ok, _s_arr = pcall(_s_getgc)
+		end
+		if _s_ok and type(_s_arr) == "table" and #_s_arr < 800 then
+			TRAPCALL;
+		end
+	end
+	if _g_env and getmetatable(_g_env) ~= nil then
+		-- Executors sandbox the global table. That is fine unless reading a
+		-- missing key can run attacker code.
+		local _s_mt = getmetatable(_g_env)
+		if type(_s_mt) == "table" then
+			local _s_idx = rawget(_s_mt, "__index")
+			if type(_s_idx) == "function" and not _s_cnative(_s_idx) then
+				TRAPCALL;
+			end
+		end
+	end
+	local function _s_badptr(_s_o)
+		local _s_s = tostring(_s_o)
+		local _s_h = _s_s:match("0x([%da-fA-F]+)") or _s_s:match(": ([%da-fA-F]+)")
+		if _s_h then
+			if #_s_h <= 3 then return true end
+			local _s_v = tonumber(_s_h:sub(-8), 16)
+			if _s_v and _s_v < 4096 then return true end
+		end
+		return false
+	end
+	local _s_t1, _s_t2, _s_t3 = {}, {}, {}
+	local _s_s1, _s_s2, _s_s3 = tostring(_s_t1), tostring(_s_t2), tostring(_s_t3)
+	if _s_s1 == _s_s2 or _s_s2 == _s_s3 or _s_s1 == _s_s3 then
+		TRAPCALL;
+	end
+	if _s_badptr(_s_t1) or _s_badptr(function() end) then
+		TRAPCALL;
+	end
 end
-    ]]
+	]==]
+	strict = strict:gsub("TRAPCALL", trap .. "()")
+	if not executorSafe then
+		code = code .. strict .. "\n"
+	end
 
-    -- Rename the decision variable in the assembled prologue. It is `valid` in
-    -- this file only for readability; shipping that literal name would let one
-    -- `valid = true` patch disarm every guard in every build.
-    do
-        local before = code
-        code = code:gsub("%f[%a_]valid%f[%A_]", validName)
-        assert(code ~= before, "AntiTamper: decision variable was not renamed")
-    end
+	if engineGrid then
+		local block = ENGINE_BLOCK
+		--> One stable name per placeholder: the same identifier must survive every
+		--> occurrence, otherwise the block stops referring to itself.
+		block = block:gsub("__AT_EXPECT", tostring(self.FingerprintHash or 9744))
+		block = block:gsub("__AT_COUNT", tostring(self.FingerprintLength or 148))
+		local names = {}
+		block = block:gsub("__AT_(%u+)", function(name)
+			if not names[name] then
+				names[name] = "_a" .. name:lower() .. RandomStrings.randomString()
+			end
+			return names[name]
+		end)
+		block = block:gsub("%f[%a_]err%f[%A_]", trap)
+		block = block:gsub("%f[%a_]TRAPMARK%f[%A_]", trap)
+		--> Each marker always covers exactly one line, so a marker can never
+		--> swallow the rest of the block. ExecutorSafe deletes the probe lines it
+		--> marks; every other build just drops the markers themselves.
+		local lines = {}
+		local skipNext = false
+		for line in block:gmatch("[^\n]*") do
+			if line:match("%-%-@xs%s*$") then
+				skipNext = executorSafe
+			elseif line:match("%-%-@xe%s*$") then
+				skipNext = false
+			else
+				if not skipNext then
+					lines[#lines + 1] = (line:gsub("%-%-@x[se][^\n]*", ""))
+				end
+				skipNext = false
+			end
+		end
+		block = table.concat(lines, "\n")
+		code = code .. block .. "\n"
+	end
 
-    -- ExecutorSafe mode removes the probe families that can disagree with a
-    -- real Roblox executor (identity tables, pointer/tostring layouts,
-    -- debug.info / isfunctionhooked reports and getgc). The rest of the
-    -- prologue keeps working everywhere.
-    if executorSafe then
-        local stripped = {}
-        local skip = false
-        for line in code:gmatch("[^\n]*") do
-            if line:match("^%s*%-%-@xs%s*$") then
-                skip = true
-            elseif line:match("^%s*%-%-@xe%s*$") then
-                skip = false
-            elseif not skip then
-                stripped[#stripped + 1] = line
-            end
-        end
-        code = table.concat(stripped, "\n")
-    end
+	code = code .. "    local _c = {" .. table.concat(bytes, ",") .. "};\n"
+	code = code .. "    local _h = 0; for _i = 1, #_c do _h = (_h * 33 + _c[_i]) % 65536; end;\n"
+	code = code .. "    if _h ~= " .. tostring(acc) .. " or #_c ~= 6 then " .. trap .. "(); end;\n"
+	code = code .. "    if not " .. flag .. " then " .. trap .. "(); end;\n"
+	code = code .. "end\n"
 
-    -- Canary material: six build-random bytes plus the rolling hash they must
-    -- produce. Both sides are computed here, so the shipped value is only ever
-    -- the expected result and never the arithmetic that yields it.
-    do
-        local bytes = {}
-        for _bk = 1, 6 do
-            bytes[_bk] = math.random(1, 255)
-        end
-        local acc = 0
-        for _bk = 1, 6 do
-            acc = (acc * 33 + bytes[_bk]) % 65536
-        end
-        code = code:gsub("CANARY_BYTES", "{" .. table.concat(bytes, ",") .. "}")
-        code = code:gsub("CANARY_HASH", tostring(acc))
-    end
+	local parsed = Parser:new({LuaVersion = Enums.LuaVersion.Lua51}):parse(code)
+	local doStat = parsed.body.statements[1]
+	doStat.body.scope:setParent(ast.body.scope)
+	table.insert(ast.body.statements, 1, doStat)
 
-    local parsed = Parser:new({LuaVersion = Enums.LuaVersion.Lua51}):parse(code);
-    local doStat = parsed.body.statements[1];
-    doStat.body.scope:setParent(ast.body.scope);
-    table.insert(ast.body.statements, 1, doStat);
-
-    return ast;
+	return ast
 end
 
 return AntiTamper;

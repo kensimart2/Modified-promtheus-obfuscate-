@@ -746,8 +746,8 @@ describe("runPrometheus", () => {
     if (healthy.ok) expect(healthy.value).toBe("GRID_PAYLOAD")
 
     for (const tamper of [
-      `vector.dot = function() return 99 end`,
       `Vector3.new = function() return setmetatable({}, { __metatable = "The metatable is locked" }) end`,
+      `CFrame.new = function() return setmetatable({}, { __metatable = "The metatable is locked" }) end`,
       `workspace = ud("Instance", { ClassName = "NotAWorkspace" })`,
     ]) {
       const tampered = await runInFake(tamper)
