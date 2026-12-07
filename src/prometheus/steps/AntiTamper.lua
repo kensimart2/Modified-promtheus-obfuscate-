@@ -59,11 +59,21 @@ end
 --> check their own prerequisites, so a reduced client (or a test harness that
 --> only stubs part of the API) exercises the probes it can instead of skipping
 --> the entire grid.
+--> typeof/game/Instance exist on every real client; anything else may be absent
+--> on a reduced client, so each probe checks its own prerequisites.
 local __AT_ENGINE = (typeof ~= nil and game ~= nil and Instance ~= nil)
 if __AT_ENGINE then
 local __AT_GAME = game
 local __AT_WS = workspace
 local function __AT_WRAPPER()
+	--> The gate proved this is a Roblox-like client, so the datatypes a client
+	--> cannot function without cannot have vanished on their own. Optional ones
+	--> (Vector2, UDim2, Random, bit32) stay probe-only so a reduced client is
+	--> not mistaken for a tampered one.
+	if Vector3 == nil or CFrame == nil then
+		err();
+	end
+
 
 
 assert(debug, "The debug library is required on Luau platforms. Please open a support ticket.")
