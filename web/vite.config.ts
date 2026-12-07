@@ -4,22 +4,22 @@ import { defineConfig } from "vite"
 
 import { prometheusLuaPlugin } from "./src/vite/prometheusLuaPlugin.ts"
 
-// GitHub Pages serves project sites from `https://<user>.github.io/<repo>/`, so
-// the production build must be emitted with that base. Local dev/preview keeps
-// serving from `/`. Override with `VITE_BASE_PATH` when the repo is renamed or
-// when the site is hosted under a custom domain.
-const DEFAULT_PAGES_BASE = "/Modified-promtheus-obfuscate-/"
+// The production build uses relative asset URLs so the same artifact works at
+// any host path (GitHub Pages project site, custom domain, or a raw static
+// host). Local dev/preview keeps serving from `/`.
+// Override with `VITE_BASE_PATH` when an absolute base is required.
+const DEFAULT_PROD_BASE = "./"
 
 function resolveBase(command: "serve" | "build") {
   if (process.env.VITE_BASE_PATH) {
     return process.env.VITE_BASE_PATH
   }
-  return command === "build" ? DEFAULT_PAGES_BASE : "/"
+  return command === "build" ? DEFAULT_PROD_BASE : "/"
 }
 
 export default defineConfig(({ command }) => {
   const base = resolveBase(command)
-  const docsPathRegex = /^\/(?:Modified-promtheus-obfuscate-\/)?docs\/?$/
+  const docsPathRegex = /^(?:\/Modified-promtheus-obfuscate-)?\/docs\/?$/
   const rewriteDocsRequest = (url: string) => {
     const [pathname, search = ""] = url.split("?", 2)
     if (!pathname || !docsPathRegex.test(pathname)) {
