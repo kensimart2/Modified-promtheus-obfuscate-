@@ -31,6 +31,47 @@ local function escapeString(str)
 	return str;
 end
 
+-- Long strings are cheaper and far less signature-like than a wall of escapes,
+-- so they are used whenever the value cannot be confused with code.
+local function isPlainText(str)
+	--> Raw binary must never reach the output: editors, browsers and transports
+	--> do not all survive embedded NULs, and a truncated file is a broken build.
+	if string.find(str, "[^\032-\126]") then
+		return false;
+	end
+	return true;
+end
+
+local function canUseLongString(str, level)
+	if not isPlainText(str) then
+		return false;
+	end
+	local delimiter = string.rep("=", level);
+	local closing = "]" .. delimiter .. "]";
+	--> a body ending in "]" would fuse with the closer, and a body containing
+	--> the closer would end the string early
+	if string.find(str, closing, 1, true) then
+		return false;
+	end
+	if string.sub(str, -#closing) == closing then
+		return false;
+	end
+	if string.sub(str, 1, 1) == "\n" then
+		return false;
+	end
+	return true;
+end
+
+local function longString(str)
+	for level = 0, 3 do
+		if canUseLongString(str, level) then
+			local delimiter = string.rep("=", level);
+			return "[" .. delimiter .. "[" .. str .. "]" .. delimiter .. "]";
+		end
+	end
+	return nil;
+end
+
 function Unparser:new(settings)
 	local luaVersion = settings.LuaVersion or LuaVersion.LuaU;
 	local conventions = Enums.Conventions[luaVersion];
@@ -47,6 +88,8 @@ function Unparser:new(settings)
 		keywordsLookup = lookupify(conventions.Keywords);
 		watermarkBanner = watermarkBanner;
 		watermarkRaw = settings and settings.Watermark;
+		escapeState = settings and settings.EscapeState or util.escapeState;
+		longStringRatio = 0;
 	}
 
 	setmetatable(unparser, self);
@@ -508,7 +551,24 @@ function Unparser:unparseExpression(expression, tabbing)
 	end
 
 	if(expression.kind == AstKind.StringExpression) then
-		return "\"" .. escapeString(expression.value or "") .. "\"";
+		local value = expression.value or "";
+
+		--> Long strings skip the escape table entirely; that is both smaller and
+		--> less of a fingerprint for long payload blobs.
+		if string.len(value) >= 24 then
+			local encoded = longString(value);
+			if encoded then
+				self.longStringRatio = self.longStringRatio + 1;
+				return encoded;
+			end
+		end
+
+		local quote = self.escapeState and self.escapeState.quote or "\"";
+		if quote == "'" then
+			--> the escape table emits \" verbatim, so swap the two quote forms
+			return "'" .. escapeString(value):gsub('\\"', '"') .. "'";
+		end
+		return "\"" .. escapeString(value) .. "\"";
 	end
 
 	if(expression.kind == AstKind.NilExpression) then

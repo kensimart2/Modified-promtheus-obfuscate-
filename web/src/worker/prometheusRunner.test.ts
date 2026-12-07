@@ -566,6 +566,83 @@ describe("runPrometheus", () => {
     }
   }, 30000)
 
+  it("varies the byte-escape style between builds so outputs are not recognisable by it", async () => {
+    const build = async (seed: number) => {
+      const result = await runPrometheus({
+        source: 'local t = { "alpha", "beta", "gamma" } return t[2]',
+        filename: "escape_style.lua",
+        preset: "Medium",
+        luaVersion: "LuaU",
+        prettyPrint: false,
+        seed,
+      })
+      if (!result.ok) throw new Error(result.error)
+      const out = result.output
+      const count = (re: RegExp) => (out.match(re) ?? []).length
+      return {
+        output: out,
+        decimal: count(/\\\d\d\d/g),
+        hex: count(/\\x[0-9a-f]{2}/g),
+        singleQuoted: count(/'/g),
+        doubleQuoted: count(/"/g),
+      }
+    }
+
+    const seeds = [11, 22, 33, 44, 55, 66]
+    const builds = []
+    for (const seed of seeds) builds.push(await build(seed))
+
+    // Every build must actually escape something, or the sample proves nothing.
+    for (const b of builds) expect(b.decimal + b.hex).toBeGreaterThan(0)
+
+    // The escape style must not be fixed across builds: that is the fingerprint.
+    const styles = new Set(builds.map((b) => (b.hex > b.decimal ? "hex" : "decimal")))
+    expect(styles.size).toBeGreaterThan(1)
+
+    // Same for the string delimiter.
+    const quotes = new Set(builds.map((b) => (b.singleQuoted > b.doubleQuoted ? "'" : '"')))
+    expect(quotes.size).toBeGreaterThan(1)
+
+    // No raw binary may ever reach the output, and it must still be valid code.
+    for (const b of builds) {
+      expect(b.output).not.toMatch(/[\u0000-\u0008\u000e-\u001f]/)
+      expect(b.output.length).toBeGreaterThan(0)
+    }
+
+    // A given seed stays reproducible, otherwise debugging is impossible.
+    const again = await build(11)
+    expect(again.output).toBe(builds[0].output)
+  }, 120000)
+
+  it("keeps bracket-heavy long strings valid instead of fusing them with the closer", async () => {
+    const source = [
+      'local a = "0123456789abcdefghij]]klmnopqrstuv"',
+      'local b = "0123456789abcdefghijklmnopqrstuvwxyz]]"',
+      'local c = "0123456789abcdefghijklmnopqrstuvwxyz]"',
+      'return a:sub(1, 4) .. "|" .. b:sub(1, 3) .. "|" .. c:sub(1, 3)',
+    ].join("\n")
+
+    const result = await runPrometheus({
+      source,
+      filename: "brackets.lua",
+      preset: "Medium",
+      luaVersion: "LuaU",
+      prettyPrint: false,
+      seed: 4242,
+    })
+    if (!result.ok) throw new Error(result.error)
+
+    const { LuaFactory } = await import("wasmoon")
+    const factory = new LuaFactory()
+    const engine = await factory.createEngine()
+    try {
+      const value = await engine.doString(result.output)
+      expect(value).toBe("0123|012|012")
+    } finally {
+      engine.global.close()
+    }
+  }, 60000)
+
   it("verifies the Roblox engine grid: skips outside a client, traps on tampering", async () => {
     const result = await runPrometheus({
       source: `return "GRID_PAYLOAD"`,

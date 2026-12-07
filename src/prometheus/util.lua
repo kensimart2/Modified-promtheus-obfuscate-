@@ -20,29 +20,77 @@ local function unlookupify(tb)
 	return tb2;
 end
 
+-- Byte escaping is a visible fingerprint: a fixed table means every build the
+-- same tool produces can be recognised by its escapes alone. Each build draws
+-- its own style instead, so two outputs from the same settings no longer share
+-- one. Only forms the target version accepts are used: decimal escapes exist in
+-- every Lua, \xNN only from 5.2 on.
+local escapeStyles = {
+	hex = function(byte)
+		return string.format("\\x%02x", byte);
+	end,
+	decimal = function(byte)
+		return string.format("\\%03d", byte);
+	end,
+};
+
+local mnemonicNames = {
+	[7] = "a", [8] = "b", [9] = "t", [10] = "n", [11] = "v", [12] = "f", [13] = "r",
+};
+
+local escapeState = {
+	style = "decimal",
+	preferMnemonic = false,
+	quote = "\"",
+};
+
+-- Called once per pipeline run, after the generator has been seeded, so the
+-- choice is reproducible for a given seed and different between seeds.
+local function prepareEscape(luaVersion)
+	escapeState.preferMnemonic = math.random(1, 2) == 1;
+	escapeState.quote = math.random(1, 2) == 1 and "'" or "\"";
+
+	--> \xNN is understood from Lua 5.2 on; plain 5.1 targets only know the
+	--> decimal form. \u{...} is deliberately unused: it encodes a codepoint as
+	--> UTF-8, so bytes above 127 would change value.
+	if luaVersion == "LuaU" then
+		escapeState.style = ({"hex", "decimal"})[math.random(1, 2)];
+	else
+		escapeState.style = "decimal";
+	end
+end
+
 local function escape(str)
-	return str:gsub(".", function(char)
+	local style = escapeState.style;
+	local numeric = escapeStyles[style] or escapeStyles.decimal;
+	local preferMnemonic = escapeState.preferMnemonic;
+
+	return (str:gsub(".", function(char)
 		local byte = string.byte(char)
-		if byte >= 32 and byte <= 126 and char ~= "\\" and char ~= "\"" and char ~= "\'" then
-			return char
-		end
-		if(char == "\\") then
+
+		if byte == 92 then
 			return "\\\\";
 		end
-		if(char == "\n") then
-			return "\\n";
-		end
-		if(char == "\r") then
-			return "\\r";
-		end
-		if(char == "\"") then
+		if byte == 34 then
 			return "\\\"";
 		end
-		if(char == "\'") then
-			return "\\\'";
+		if byte == 39 then
+			if style == "hex" then
+				return "\\'";
+			end
+			return numeric(byte);
 		end
-		return string.format("\\%03d", byte);
-	end)
+
+		if preferMnemonic and mnemonicNames[byte] then
+			return "\\" .. mnemonicNames[byte];
+		end
+
+		if byte >= 32 and byte <= 126 then
+			return char;
+		end
+
+		return numeric(byte);
+	end));
 end
 
 local function chararray(str)
@@ -118,6 +166,8 @@ return {
 	lookupify = lookupify,
 	unlookupify = unlookupify,
 	escape = escape,
+	prepareEscape = prepareEscape,
+	escapeState = escapeState,
 	chararray = chararray,
 	keys = keys,
 	shuffle = shuffle,
