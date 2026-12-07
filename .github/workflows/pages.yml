@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.api-deploy.outputs.page_url }}
+      url: ${{ steps.api-deploy.outputs.page_url || steps.pages.outputs.base_url }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -35,9 +35,9 @@ jobs:
       - name: Add .nojekyll (keep hashed asset names)
         run: touch web/dist/.nojekyll
 
-      # Which publishing source did the repo owner pick in Settings -> Pages?
-      #   "workflow" -> GitHub Actions   (deploy through the Pages API)
-      #   "legacy"   -> Deploy from a branch (push to gh-pages + request a build)
+      # Which publishing source is configured in Settings -> Pages?
+      #   "workflow" -> GitHub Actions  (deploy through the Pages API)
+      #   "legacy"   -> Deploy from a branch (push to gh-pages; GitHub builds it)
       #   "none"     -> Pages not enabled yet
       - name: Detect Pages configuration
         id: pages
@@ -51,13 +51,22 @@ jobs:
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages")
           if [ "$code" = "200" ]; then
             build_type=$(python3 -c 'import json;print(json.load(open("/tmp/pages.json")).get("build_type") or "legacy")')
+            base_url=$(python3 -c 'import json;print(json.load(open("/tmp/pages.json")).get("html_url") or "")')
           else
             build_type="none"
+            base_url=""
           fi
-          echo "Pages API HTTP $code, build_type=$build_type"
-          echo "build_type=$build_type" >> "$GITHUB_OUTPUT"
+          echo "Pages API HTTP $code, build_type=$build_type, url=$base_url"
+          {
+            echo "build_type=$build_type"
+            echo "base_url=$base_url"
+          } >> "$GITHUB_OUTPUT"
 
+      # Branch source: pushing to gh-pages is the deployment. GitHub runs its
+      # built-in "pages build and deployment" workflow on every push there, so
+      # no API call is needed (and committing from Actions does trigger it).
       - name: Publish build to the gh-pages branch
+        if: steps.pages.outputs.build_type != 'workflow'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -66,22 +75,6 @@ jobs:
           user_name: github-actions[bot]
           user_email: github-actions[bot]@users.noreply.github.com
           commit_message: "deploy: ${{ github.sha }}"
-
-      # Branch source: commits pushed with GITHUB_TOKEN do not trigger a Pages
-      # build by themselves, so ask the Pages API for a rebuild explicitly.
-      - name: Request Pages rebuild (branch source)
-        if: steps.pages.outputs.build_type == 'legacy'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -uo pipefail
-          code=$(curl -sS -o /tmp/build.json -w '%{http_code}' -X POST \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages/builds")
-          echo "POST /pages/builds -> HTTP $code"
-          cat /tmp/build.json || true
 
       # Actions source: the official Pages deployment flow.
       - name: Configure Pages (Actions source)
@@ -100,4 +93,4 @@ jobs:
       - name: Explain when Pages is not enabled yet
         if: steps.pages.outputs.build_type == 'none'
         run: |
-          echo "::warning::GitHub Pages is not enabled yet. Enable it once in Settings -> Pages: choose Source 'GitHub Actions' (recommended) or 'Deploy from a branch' -> gh-pages / (root). The build is already published to the gh-pages branch."
+          echo "::warning::GitHub Pages is not enabled. Enable it once in Settings -> Pages: Source 'GitHub Actions' (recommended) or 'Deploy from a branch' -> gh-pages / (root). The site is already published to the gh-pages branch."
