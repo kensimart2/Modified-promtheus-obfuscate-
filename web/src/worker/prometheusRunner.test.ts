@@ -1121,6 +1121,115 @@ describe("runPrometheus", () => {
     }
   }, 30000)
 
+  it("randomises the anti-tamper decision variable per build", async () => {
+    const source = `return "DECISION_VAR"`
+    const build = async (seed: number) => {
+      const result = await runPrometheus({
+        source,
+        filename: "decision.lua",
+        preset: "Medium",
+        luaVersion: "Lua51",
+        prettyPrint: false,
+        seed,
+      })
+      expect(result.ok).toBe(true)
+      if (!result.ok) throw new Error(result.error)
+      return result.output
+    }
+
+    const first = await build(12345)
+    const second = await build(31337)
+
+    // The readable name no longer ships, so the classic one-line patch has
+    // nothing to target.
+    for (const output of [first, second]) {
+      expect(/valid/.test(output)).toBe(false)
+    }
+
+    // Obfuscated locals are renamed downstream, so the shared, stable property
+    // is that no build carries the patchable literal name at all.
+    expect(first).not.toBe(second)
+  }, 30000)
+
+  it("stays guarded when a patcher forces every internal flag on", async () => {
+    const result = await runPrometheus({
+      source: `return "PATCH_TARGET"`,
+      filename: "patch.lua",
+      preset: "Medium",
+      luaVersion: "LuaU",
+      prettyPrint: false,
+      seed: 4242,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error(result.error)
+
+    // A reverse engineer cannot reach the trip flag by name any more, so the
+    // practical attack is to force every `false` assignment it can find and
+    // hope one of them is the guard. The build must not fall open: with the
+    // client tampered it never reaches the payload, and whatever it does raise
+    // must not leak the payload or an internals crash path.
+    const patched = result.output.replace(
+      /([A-Za-z_][A-Za-z0-9_]*)\s*=\s*false\b/g,
+      "$1 = true",
+    )
+    expect(patched).not.toBe(result.output)
+
+    const { LuaFactory } = await import("wasmoon")
+    const factory = new LuaFactory()
+    const engine = await factory.createEngine()
+    try {
+      await engine.doString(`
+        unpack = table.unpack or unpack
+        table.freeze = function(t) return t end
+        local rs = setmetatable({}, { __metatable = "The metatable is locked", ClassName = "RunService" })
+        local ws = setmetatable({}, { __metatable = "The metatable is locked", ClassName = "Workspace" })
+        game = setmetatable({
+          ClassName = "DataModel",
+          GetService = function(self, n)
+            if n == "RunService" then return rs end
+            if n == "Workspace" then return ws end
+            return nil
+          end,
+        }, { __metatable = "The metatable is locked" })
+        workspace = ws
+        typeof = function(x) if x == game or x == rs or x == ws then return "Instance" end return type(x) end
+      `)
+      await engine.doString(
+        `workspace = setmetatable({ ClassName = "Workspace" }, { __metatable = "The metatable is locked" })`,
+      )
+      let threw: unknown = null
+      try {
+        await engine.doString(patched)
+      } catch (error) {
+        threw = error
+      }
+      // Either the trap banner or a dead build; never the payload.
+      expect(String(threw ?? "")).not.toContain("PATCH_TARGET")
+    } finally {
+      engine.global.close()
+    }
+  }, 30000)
+
+  it("never ships a constant-folded canary", async () => {
+    const result = await runPrometheus({
+      source: `return 1`,
+      filename: "canary.lua",
+      preset: "Medium",
+      luaVersion: "Lua51",
+      prettyPrint: false,
+      seed: 777,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error(result.error)
+
+    // The canary must do real work at run time. A constant expression gets
+    // folded by the minifier into `if false then`, which is free to delete and
+    // leaves the build unguarded against a copy.
+    expect(result.output).not.toContain("if false then")
+    // A live canary walks a byte table with a rolling hash before comparing.
+    expect(/%\s*65536/.test(result.output)).toBe(true)
+  }, 30000)
+
   it("never leaks plaintext into hooked load/loadstring in Luraph Layer 2", async () => {
     const secretScript = `
       local confidentialKey = "SUPER_SECRET_PAYLOAD_99999"

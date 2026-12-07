@@ -35,7 +35,7 @@ AntiTamper.SettingsDescriptor = {
 	},
 }
 
-local function generateSanityCheck()
+local function generateSanityCheck(validName)
 	local sanityCheckAnswers = {}
 	local sanityPasses = math.random(2, 4)
 	for i = 1, sanityPasses do
@@ -49,28 +49,28 @@ local function generateSanityCheck()
 
 	local function generateAssignment(idx)
 		local index = math.min(idx, sanityPasses)
-		addCode("            valid = %s;\n", tostring(sanityCheckAnswers[index]))
+		addCode("            %s = %s;\n", validName, tostring(sanityCheckAnswers[index]))
 	end
 	local function generateValidation(idx)
 		local index = math.min(idx - 1, sanityPasses)
-		addCode("            if valid == %s then\n", tostring(sanityCheckAnswers[index]))
+		addCode("            if %s == %s then\n", validName, tostring(sanityCheckAnswers[index]))
 		addCode("            else\n")
 		addCode("                _trap();\n")
 		addCode("            end\n")
 	end
 
-	addCode("do local _trap = function() local _s = 1853726419; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1103531773 + 3001294019) %% 4294967296; return _t[_f]; end; _f(_s); local _p = {}; _p[1] = 112; _p[2] = 114; _p[3] = 111; _p[4] = 116; _p[5] = 101; _p[6] = 99; _p[7] = 116; _p[8] = 32; _p[9] = 98; _p[10] = 121; _p[11] = 32; _p[12] = 97; _p[13] = 114; _p[14] = 107; _p[15] = 97; _p[16] = 32; _p[17] = 111; _p[18] = 98; _p[19] = 102; _p[20] = 117; _p[21] = 115; _p[22] = 99; _p[23] = 97; _p[24] = 116; _p[25] = 101; _p[26] = 32; _p[27] = 58; _p[28] = 62; local _m = ''; for _i = 1, 28 do _m = _m .. string.char(_p[_i]); end; return (error or function(v) return v end)(_m); end; local valid = '%s';", primaryCheck)
+	addCode("do local _trap = function() local _s = 1853726419; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1103531773 + 3001294019) %% 4294967296; return _t[_f]; end; _f(_s); local _p = {}; _p[1] = 112; _p[2] = 114; _p[3] = 111; _p[4] = 116; _p[5] = 101; _p[6] = 99; _p[7] = 116; _p[8] = 32; _p[9] = 98; _p[10] = 121; _p[11] = 32; _p[12] = 97; _p[13] = 114; _p[14] = 107; _p[15] = 97; _p[16] = 32; _p[17] = 111; _p[18] = 98; _p[19] = 102; _p[20] = 117; _p[21] = 115; _p[22] = 99; _p[23] = 97; _p[24] = 116; _p[25] = 101; _p[26] = 32; _p[27] = 58; _p[28] = 62; local _m = ''; for _i = 1, 28 do _m = _m .. string.char(_p[_i]); end; return (error or function(v) return v end)(_m); end; local %s = '%s';", validName, primaryCheck)
 	addCode("for i = 0, %d do\n", sanityPasses)
 	for i = 0, sanityPasses do
 		if i == 0 then
 			addCode("        if i == 0 then\n")
-			addCode("            if valid ~= '%s' then\n", primaryCheck)
+			addCode("            if %s ~= '%s' then\n", validName, primaryCheck)
 			addCode("                _trap();\n")
 			addCode("            end\n")
-			addCode("            valid = %s;\n", tostring(sanityCheckAnswers[1]))
+			addCode("            %s = %s;\n", validName, tostring(sanityCheckAnswers[1]))
 		elseif i == 1 then
 			addCode("        elseif i == 1 then\n")
-			addCode("            if valid == %s then\n", tostring(sanityCheckAnswers[1]))
+			addCode("            if %s == %s then\n", validName, tostring(sanityCheckAnswers[1]))
 			addCode("            end\n")
 		else
 			addCode("        elseif i == %d then\n", i)
@@ -88,7 +88,7 @@ local function generateSanityCheck()
 	end
 	addCode("        end\n")
 	addCode("    end\n")
-	addCode("do valid = true end\n")
+	addCode("do " .. validName .. " = true end\n")
 	return table.concat(codeParts)
 end
 
@@ -102,7 +102,12 @@ function AntiTamper:apply(ast, pipeline)
 	local executorSafe = self.ExecutorSafe == true
 	local engineGrid = self.EngineGrid == true
 
-	local code = generateSanityCheck()
+	--> `valid` used to be a fixed name: one `valid = true` edit disarmed every
+	--> guard at once. The name is now per build, so a patch has to be rewritten
+	--> for every output instead of being copy-pasted between them.
+	local validName = "_v" .. RandomStrings.randomString()
+
+	local code = generateSanityCheck(validName)
 
 	if self.UseDebug then
 		local string = RandomStrings.randomString()
@@ -305,14 +310,17 @@ function AntiTamper:apply(ast, pipeline)
         _honey_mt[_k_mt] = _k_lck;
         _honey_mt[_k_idx] = function()
             _trap_fired = true;
+            _f_pcall(err);
             err();
         end;
         _honey_mt[_k_nidx] = function()
             _trap_fired = true;
+            _f_pcall(err);
             err();
         end;
         _honey_mt["\095\095\105\116\101\114"] = function()
             _trap_fired = true;
+            _f_pcall(err);
             err();
         end;
         local _honey = _f_setmt({}, _honey_mt);
@@ -327,6 +335,28 @@ function AntiTamper:apply(ast, pipeline)
             _hash_acc = (_hash_acc * 31 + _f_sbyte(_sample, _j) + _seed_val) % 65536;
         end
         if _hash_acc < 0 or _hash_acc >= 65536 then
+            valid = false;
+        end
+
+        -- Cross-linked closure state: three independent counters that must agree
+        -- after a round trip through a closure and a coroutine. Patching one
+        -- assignment only makes them disagree, and the mismatch is what traps.
+        local _link_a, _link_b, _link_c = 0, 0, 0;
+        local _link_ok = _f_pcall(function()
+            local function _bump(n)
+                _link_a = _link_a + n;
+                return n;
+            end
+            _link_b = _bump(2) + _bump(3);
+            local _co = _f_cocreate(function()
+                _link_c = _link_a * 2 - _link_b;
+            end);
+            local _co_ok = _f_coresume(_co);
+            if not _co_ok then
+                _link_c = -1;
+            end
+        end);
+        if not _link_ok or _link_a ~= 5 or _link_b ~= 5 or _link_c ~= 5 then
             valid = false;
         end
 
@@ -492,6 +522,10 @@ function AntiTamper:apply(ast, pipeline)
             -- not a Roblox client: nothing to verify, never trap here
             _gk_bad = false;
         else
+            -- The grid pokes live engine objects: a tampered client can make any
+            -- one of them throw. Catching it here keeps the failure on the same
+            -- trap message instead of surfacing a Lua internals error.
+            local _gk_ok = pcall(function()
             if typeof(game) ~= "Instance" or typeof(workspace) ~= "Instance" then _gk_bad = true; end
             if getmetatable(game) ~= "The metatable is locked" then _gk_bad = true; end
             if getmetatable(workspace) ~= "The metatable is locked" then _gk_bad = true; end
@@ -520,6 +554,8 @@ function AntiTamper:apply(ast, pipeline)
             if #_gk_guid ~= 36 or not _gk_guid:match("^%x+%-%x+%-%x+%-%x+%-%x+$") then _gk_bad = true; end
             local _gk_lp = game:GetService("Players").LocalPlayer;
             if _gk_lp ~= nil and (type(_gk_lp.Name) ~= "string" or #_gk_lp.Name == 0 or type(_gk_lp.UserId) ~= "number") then _gk_bad = true; end
+            end);
+            if not _gk_ok then _gk_bad = true; end
         end
         if _gk_bad then
             valid = false;
@@ -531,9 +567,16 @@ function AntiTamper:apply(ast, pipeline)
     end
 
     code = code .. [[
-    -- Per-build integrity canary: the constants come from randomised build
-    -- arithmetic, so two builds of the same script never share a check.
-    if not (CANARY_CHECK) then
+    -- Per-build integrity canary: a runtime rolling hash over six build-random
+    -- bytes, compared against the value those bytes must produce. It is real
+    -- work at run time, so it cannot be constant-folded away, and the expected
+    -- value differs on every build so a copied patch does not transfer.
+    local _ck_bytes = CANARY_BYTES;
+    local _ck_acc = 0;
+    for _ck_i = 1, #_ck_bytes do
+        _ck_acc = (_ck_acc * 33 + _ck_bytes[_ck_i]) % 65536;
+    end
+    if _ck_acc ~= CANARY_HASH or #_ck_bytes ~= 6 then
         valid = false;
         err();
         return;
@@ -550,6 +593,15 @@ function AntiTamper:apply(ast, pipeline)
     end
 end
     ]]
+
+    -- Rename the decision variable in the assembled prologue. It is `valid` in
+    -- this file only for readability; shipping that literal name would let one
+    -- `valid = true` patch disarm every guard in every build.
+    do
+        local before = code
+        code = code:gsub("%f[%a_]valid%f[%A_]", validName)
+        assert(code ~= before, "AntiTamper: decision variable was not renamed")
+    end
 
     -- ExecutorSafe mode removes the probe families that can disagree with a
     -- real Roblox executor (identity tables, pointer/tostring layouts,
@@ -570,16 +622,20 @@ end
         code = table.concat(stripped, "\n")
     end
 
-    -- Generate the canary numbers now: they depend on the build seed and are
-    -- shaped so the check never reads as a single literal an editor can patch.
+    -- Canary material: six build-random bytes plus the rolling hash they must
+    -- produce. Both sides are computed here, so the shipped value is only ever
+    -- the expected result and never the arithmetic that yields it.
     do
-        local a = math.random(1 << 10, 1 << 20) + 7
-        local b = math.random(3, 1 << 12) + 13
-        local d = math.random(3, 89)
-        local prod = a * b
-        local canary = "((" .. tostring(a) .. "*" .. tostring(b) .. ")+" .. tostring(d) .. ")==("
-            .. tostring(prod + d) .. ")"
-        code = code:gsub("CANARY_CHECK", canary)
+        local bytes = {}
+        for _bk = 1, 6 do
+            bytes[_bk] = math.random(1, 255)
+        end
+        local acc = 0
+        for _bk = 1, 6 do
+            acc = (acc * 33 + bytes[_bk]) % 65536
+        end
+        code = code:gsub("CANARY_BYTES", "{" .. table.concat(bytes, ",") .. "}")
+        code = code:gsub("CANARY_HASH", tostring(acc))
     end
 
     local parsed = Parser:new({LuaVersion = Enums.LuaVersion.Lua51}):parse(code);
