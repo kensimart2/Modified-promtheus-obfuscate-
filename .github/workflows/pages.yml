@@ -16,10 +16,11 @@ concurrency:
 
 jobs:
   build-and-deploy:
+    # NOTE: no `environment:` here on purpose. The repo's `github-pages`
+    # environment only allows the `gh-pages` branch to deploy, so attaching it
+    # from `main` is rejected. The environment is used by the separate
+    # "pages build and deployment" workflow that GitHub runs on gh-pages.
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.api-deploy.outputs.page_url || steps.pages.outputs.base_url }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
