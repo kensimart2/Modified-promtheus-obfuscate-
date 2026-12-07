@@ -52,16 +52,15 @@ Try the browser version first:
   <img src="https://img.shields.io/badge/Playground-Try%20Out-0F766E?style=for-the-badge&logo=github&logoColor=white" alt="Open Prometheus Playground" />
 </a>
 
-> **This fork** is deployed to GitHub Pages by the `Deploy Web UI` workflow, which builds the
-> playground and publishes it to the `gh-pages` branch on every push to `main`.
+> **Live playground (this fork):** the `Deploy Web UI` workflow builds the playground and
+> documentation on every push to `main` and publishes them to the `gh-pages` branch, which
+> GitHub Pages serves at
+> **https://kensimart2.github.io/Modified-promtheus-obfuscate-/**
+> (docs at `/docs/index.html`).
 >
-> GitHub Pages has to be switched on once by a repository admin:
-> **Settings → Pages → Build and deployment**
->
-> - **Source: GitHub Actions** (recommended — the workflow deploys through the Pages API), or
-> - **Source: Deploy from a branch → `gh-pages` / `(root)`**
->
-> The workflow detects which source is selected and deploys accordingly, so either choice works.
+> Publishing source used by this repo: **Deploy from a branch → `gh-pages` / (root)**.
+> The workflow also supports **Source: GitHub Actions** — it detects which one is configured
+> and deploys accordingly.
 
 ### Install CLI (Linux/macOS)
 
