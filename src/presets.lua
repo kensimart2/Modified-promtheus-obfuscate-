@@ -124,6 +124,9 @@ return {
 				Name = "AntiTamper",
 				Settings = {
 					UseDebug = false,
+					-- Only probes that are guaranteed to hold on every Roblox
+					-- executor, so the payload never self-destructs there.
+					ExecutorSafe = true,
 				},
 			},
 			{ Name = "Vmify", Settings = {} },

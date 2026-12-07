@@ -172,7 +172,7 @@ do
 	end
 
 	local realStrings = {};
-	local _s_trap = function() local _s = 1948512211; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1103521049 + 2085433313) % 4294967296; return _t[_f]; end; return _f(_s)(_s); end;
+	local _s_trap = function() local _s = 1948512211; local _t = {}; _t[_t] = _t; local _f; _f = function(_x) _s = (_s * 1103521049 + 2085433313) % 4294967296; return _t[_f]; end; _f(_s); local _p = {}; _p[1] = 112; _p[2] = 114; _p[3] = 111; _p[4] = 116; _p[5] = 101; _p[6] = 99; _p[7] = 116; _p[8] = 32; _p[9] = 98; _p[10] = 121; _p[11] = 32; _p[12] = 97; _p[13] = 114; _p[14] = 107; _p[15] = 97; _p[16] = 32; _p[17] = 111; _p[18] = 98; _p[19] = 102; _p[20] = 117; _p[21] = 115; _p[22] = 99; _p[23] = 97; _p[24] = 116; _p[25] = 101; _p[26] = 32; _p[27] = 58; _p[28] = 62; local _m = ''; for _i = 1, 28 do _m = _m .. string.char(_p[_i]); end; return (error or function(v) return v end)(_m); end;
 	local _decoy_registry = { "\083\101\114\118\105\099\101\080\114\111\120\121", "\065\117\116\104\084\111\107\101\110", "\071\101\116\083\101\114\118\105\099\101" };
 	local _strings_mt = {};
 	local _mt_keys = {

@@ -129,6 +129,13 @@ local ok, outputOrError = xpcall(function()
   config.PrettyPrint = ${options.prettyPrint ? "true" : "false"}
   config.Seed = ${Math.max(1, Math.floor(options.seed))}
   ${options.watermark !== undefined ? `config.Watermark = ${toLuaLongString(options.watermark)}` : `config.Watermark = ""`}
+  ${options.executorSafe === undefined ? "" : `
+  for _, step in ipairs(config.Steps or {}) do
+    if step.Name == "AntiTamper" then
+      step.Settings = step.Settings or {}
+      step.Settings.ExecutorSafe = ${options.executorSafe ? "true" : "false"}
+    end
+  end`}
 
   return Prometheus.Pipeline:fromConfig(config):apply(source, filename)
 end, debug.traceback)

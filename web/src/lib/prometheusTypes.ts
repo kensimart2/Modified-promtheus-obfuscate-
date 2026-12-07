@@ -13,6 +13,11 @@ export interface PrometheusOptions {
   prettyPrint: boolean
   seed: number
   watermark?: string
+  /**
+   * Only run anti-tamper probes whose result is guaranteed on every Roblox
+   * executor. When omitted the preset default is used.
+   */
+  executorSafe?: boolean
 }
 
 export interface PrometheusLog {
