@@ -6798,6 +6798,7 @@ function Pipeline:new(settings)
 			PrettyPrint = prettyPrint;
 			Highlight = settings.Highlight;
 			Watermark = watermark;
+			EscapeState = util.escapeState;
 		});
 		namegenerator = Pipeline.NameGenerators.MangledShuffled;
 		conventions = conventions;
@@ -6930,6 +6931,11 @@ function Pipeline:apply(code, filename)
 			math.randomseed(os.time())
 		end
 	end
+
+	--> Byte/quote escaping is per build: draw it from the same seeded generator
+	--> so a given seed reproduces exactly, but different builds do not share one
+	--> recognisable escape style.
+	util.prepareEscape(self.LuaVersion);
 
 	logger:info("Parsing ...");
 	local parserStartTime = gettime();
@@ -11934,6 +11940,47 @@ local function escapeString(str)
 	return str;
 end
 
+-- Long strings are cheaper and far less signature-like than a wall of escapes,
+-- so they are used whenever the value cannot be confused with code.
+local function isPlainText(str)
+	--> Raw binary must never reach the output: editors, browsers and transports
+	--> do not all survive embedded NULs, and a truncated file is a broken build.
+	if string.find(str, "[^\\032-\\126]") then
+		return false;
+	end
+	return true;
+end
+
+local function canUseLongString(str, level)
+	if not isPlainText(str) then
+		return false;
+	end
+	local delimiter = string.rep("=", level);
+	local closing = "]" .. delimiter .. "]";
+	--> a body ending in "]" would fuse with the closer, and a body containing
+	--> the closer would end the string early
+	if string.find(str, closing, 1, true) then
+		return false;
+	end
+	if string.sub(str, -#closing) == closing then
+		return false;
+	end
+	if string.sub(str, 1, 1) == "\\n" then
+		return false;
+	end
+	return true;
+end
+
+local function longString(str)
+	for level = 0, 3 do
+		if canUseLongString(str, level) then
+			local delimiter = string.rep("=", level);
+			return "[" .. delimiter .. "[" .. str .. "]" .. delimiter .. "]";
+		end
+	end
+	return nil;
+end
+
 function Unparser:new(settings)
 	local luaVersion = settings.LuaVersion or LuaVersion.LuaU;
 	local conventions = Enums.Conventions[luaVersion];
@@ -11950,6 +11997,8 @@ function Unparser:new(settings)
 		keywordsLookup = lookupify(conventions.Keywords);
 		watermarkBanner = watermarkBanner;
 		watermarkRaw = settings and settings.Watermark;
+		escapeState = settings and settings.EscapeState or util.escapeState;
+		longStringRatio = 0;
 	}
 
 	setmetatable(unparser, self);
@@ -12411,7 +12460,24 @@ function Unparser:unparseExpression(expression, tabbing)
 	end
 
 	if(expression.kind == AstKind.StringExpression) then
-		return "\\"" .. escapeString(expression.value or "") .. "\\"";
+		local value = expression.value or "";
+
+		--> Long strings skip the escape table entirely; that is both smaller and
+		--> less of a fingerprint for long payload blobs.
+		if string.len(value) >= 24 then
+			local encoded = longString(value);
+			if encoded then
+				self.longStringRatio = self.longStringRatio + 1;
+				return encoded;
+			end
+		end
+
+		local quote = self.escapeState and self.escapeState.quote or "\\"";
+		if quote == "'" then
+			--> the escape table emits \\" verbatim, so swap the two quote forms
+			return "'" .. escapeString(value):gsub('\\\\"', '"') .. "'";
+		end
+		return "\\"" .. escapeString(value) .. "\\"";
 	end
 
 	if(expression.kind == AstKind.NilExpression) then
@@ -12713,29 +12779,77 @@ local function unlookupify(tb)
 	return tb2;
 end
 
+-- Byte escaping is a visible fingerprint: a fixed table means every build the
+-- same tool produces can be recognised by its escapes alone. Each build draws
+-- its own style instead, so two outputs from the same settings no longer share
+-- one. Only forms the target version accepts are used: decimal escapes exist in
+-- every Lua, \\xNN only from 5.2 on.
+local escapeStyles = {
+	hex = function(byte)
+		return string.format("\\\\x%02x", byte);
+	end,
+	decimal = function(byte)
+		return string.format("\\\\%03d", byte);
+	end,
+};
+
+local mnemonicNames = {
+	[7] = "a", [8] = "b", [9] = "t", [10] = "n", [11] = "v", [12] = "f", [13] = "r",
+};
+
+local escapeState = {
+	style = "decimal",
+	preferMnemonic = false,
+	quote = "\\"",
+};
+
+-- Called once per pipeline run, after the generator has been seeded, so the
+-- choice is reproducible for a given seed and different between seeds.
+local function prepareEscape(luaVersion)
+	escapeState.preferMnemonic = math.random(1, 2) == 1;
+	escapeState.quote = math.random(1, 2) == 1 and "'" or "\\"";
+
+	--> \\xNN is understood from Lua 5.2 on; plain 5.1 targets only know the
+	--> decimal form. \\u{...} is deliberately unused: it encodes a codepoint as
+	--> UTF-8, so bytes above 127 would change value.
+	if luaVersion == "LuaU" then
+		escapeState.style = ({"hex", "decimal"})[math.random(1, 2)];
+	else
+		escapeState.style = "decimal";
+	end
+end
+
 local function escape(str)
-	return str:gsub(".", function(char)
+	local style = escapeState.style;
+	local numeric = escapeStyles[style] or escapeStyles.decimal;
+	local preferMnemonic = escapeState.preferMnemonic;
+
+	return (str:gsub(".", function(char)
 		local byte = string.byte(char)
-		if byte >= 32 and byte <= 126 and char ~= "\\\\" and char ~= "\\"" and char ~= "\\'" then
-			return char
-		end
-		if(char == "\\\\") then
+
+		if byte == 92 then
 			return "\\\\\\\\";
 		end
-		if(char == "\\n") then
-			return "\\\\n";
-		end
-		if(char == "\\r") then
-			return "\\\\r";
-		end
-		if(char == "\\"") then
+		if byte == 34 then
 			return "\\\\\\"";
 		end
-		if(char == "\\'") then
-			return "\\\\\\'";
+		if byte == 39 then
+			if style == "hex" then
+				return "\\\\'";
+			end
+			return numeric(byte);
 		end
-		return string.format("\\\\%03d", byte);
-	end)
+
+		if preferMnemonic and mnemonicNames[byte] then
+			return "\\\\" .. mnemonicNames[byte];
+		end
+
+		if byte >= 32 and byte <= 126 then
+			return char;
+		end
+
+		return numeric(byte);
+	end));
 end
 
 local function chararray(str)
@@ -12811,6 +12925,8 @@ return {
 	lookupify = lookupify,
 	unlookupify = unlookupify,
 	escape = escape,
+	prepareEscape = prepareEscape,
+	escapeState = escapeState,
 	chararray = chararray,
 	keys = keys,
 	shuffle = shuffle,
@@ -13217,7 +13333,7 @@ return {
     Presets = Presets;
 }
 
-`};function d(e){let t=``;for(;e.includes(`]${t}]`);)t+=`=`;return`[${t}[${e}]${t}]`}let f=null;function p(e){if(typeof process<`u`&&process.versions?.node){let t=e.startsWith(`/@fs/`)?e.slice(4):e;if(t.startsWith(`file://`))try{return new URL(t).pathname.replace(/^\/([A-Za-z]:)/,`$1`)}catch{}return t=t.replace(/^\/([A-Za-z]:)/,`$1`),t}return e}async function m(){return f||(f=import(`./dist-Dcb_HOz3.js`).then(e=>/* @__PURE__ */ c(e.default,1)).then(e=>{let t=globalThis.wasmoon?.LuaFactory,n=e.LuaFactory,r=e.default?.LuaFactory,i=t??n??r;if(typeof i!=`function`)throw Error(`Unable to resolve LuaFactory export from wasmoon.`);return i}),f)}const h=Object.entries(u).map(([e,t])=>{let n=`@/src/${e.split(`.`).join(`/`)}.lua`;return`
+`};function d(e){let t=``;for(;e.includes(`]${t}]`)||e.endsWith(`]${t}`);)t+=`=`;return`[${t}[${e}]${t}]`}let f=null;function p(e){if(typeof process<`u`&&process.versions?.node){let t=e.startsWith(`/@fs/`)?e.slice(4):e;if(t.startsWith(`file://`))try{return new URL(t).pathname.replace(/^\/([A-Za-z]:)/,`$1`)}catch{}return t=t.replace(/^\/([A-Za-z]:)/,`$1`),t}return e}async function m(){return f||(f=import(`./dist-k52lCk7K.js`).then(e=>/* @__PURE__ */ c(e.default,1)).then(e=>{let t=globalThis.wasmoon?.LuaFactory,n=e.LuaFactory,r=e.default?.LuaFactory,i=t??n??r;if(typeof i!=`function`)throw Error(`Unable to resolve LuaFactory export from wasmoon.`);return i}),f)}const h=Object.entries(u).map(([e,t])=>{let n=`@/src/${e.split(`.`).join(`/`)}.lua`;return`
 package.preload[ ${d(e)} ] = function(...)
   local chunk, err = load(${d(t)}, ${d(n)}, "t")
   if not chunk then
