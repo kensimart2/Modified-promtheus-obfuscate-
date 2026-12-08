@@ -693,6 +693,12 @@ return {
 				Settings = {
 					UseDebug = false,
 					AntiHook = true,
+					-- Strong is the anti-reverse-engineering preset, so the deep
+					-- probes live here: a stubbed hookfunction, addresses that are
+					-- too low or scattered, and a hollowed getgc heap. They stay out
+					-- of Medium, which must survive a real executor where those
+					-- globals are legitimately replaced.
+					DeepHarden = true,
 				},
 			},
 			{ Name = "Vmify", Settings = {} },
@@ -7586,6 +7592,13 @@ AntiTamper.SettingsDescriptor = {
 			.. "hollowed out. This is what stops an executor from dumping the payload, so it is "
 			.. "mutually exclusive with running safely on executors; Strong and Luraph enable it.",
 	},
+	DeepHarden = {
+		type = "boolean",
+		default = false,
+		description = "Deep reverse-engineering hardening: detects a broken hookfunction, "
+			.. "impossibly low memory addresses, addresses that jump between allocations, and a "
+			.. "heap under 800 objects. Aggressive by design, so it is opt-in.",
+	},
 	ExecutorSafe = {
 		type = "boolean",
 		default = false,
@@ -8203,6 +8216,224 @@ end --@xe
 		end
 	end
 	code = code .. table.concat(kept, "\\n") .. "\\n"
+
+	--> Deep hardening family. Unlike the executor-safe probes, this is meant to
+	--> be hostile: it assumes the runtime is an instrumented executor and looks
+	--> for the four signals a reverse engineer leaves behind -- broken hook
+	--> functions, memory addresses that are implausibly low, addresses that jump
+	--> around between allocations, and a hollowed-out heap.
+	local hardened = [==[
+-- Deep hardening. Every probe answers a question an instrumented runtime cannot
+-- answer truthfully: does hookfunction lie, is memory laid out like a real
+-- process, and does getgc describe a live heap.
+do --@hs
+	--> TRAPCALL is substituted with a CALL, so the trap is referenced through a
+	--> wrapper function instead of being invoked here by accident.
+	local function _h_kill() TRAPCALL end
+	local _h_dbg = debug
+	local _h_tostr = tostring
+	local _h_type = type
+	local _h_pcall = pcall
+	--> rawequal may be absent under a sandbox; a nil would be a false verdict.
+	local _h_rawequal = rawequal
+	if _h_type(_h_rawequal) ~= "function" then _h_rawequal = nil end
+	local _h_floor = 4096
+	local _h_getgc = getgc
+	local _h_getgenv = getgenv
+
+	--> Read a numeric address out of a tostring() result. Executors print
+	--> objects as "table: 000000001234ABCD" or "userdata: 0x1234abcd"; plain
+	--> Lua prints "table: 0x556f2a1c". Both forms are accepted.
+	local function _h_addr(v)
+		local ok, s = _h_pcall(_h_tostr, v)
+		if not ok or _h_type(s) ~= "string" then return nil end
+		local hex = s:match("0x(%x+)") or s:match(": (%x%x%x%x%x%x%x%x)")
+		if not hex then return nil end
+		local num = tonumber(hex:sub(-8), 16)
+		if num == nil then return nil end
+		return num
+	end
+
+	--> A real process never maps user objects at page zero. An executor that
+	--> fakes addresses ("table: 0x00000001") is caught here.
+	local _h_low = 0
+	local _h_lowseen = false
+	local _h_samples = {}
+	for _h_i = 1, 12 do
+		local t = {}
+		local a = _h_addr(t)
+		if a ~= nil then
+			_h_samples[#_h_samples + 1] = a
+			if a < _h_floor then
+				_h_low = _h_low + 1
+				_h_lowseen = true
+			end
+		end
+	end
+	if _h_lowseen and _h_low > 0 then
+		_h_kill()
+	end
+
+	--> Addresses of fresh allocations must not collide. If ten new tables all
+	--> report the same address, tostring is faked.
+	local _h_uniq = {}
+	local _h_dupes = 0
+	for _h_i = 1, #_h_samples do
+		local a = _h_samples[_h_i]
+		if _h_uniq[a] then
+			_h_dupes = _h_dupes + 1
+		end
+		_h_uniq[a] = true
+	end
+	if #_h_samples >= 4 and _h_dupes > 0 then
+		_h_kill()
+	end
+
+	--> Addresses must also be laid out, not scattered randomly. In a real
+	--> allocator successive allocations land within a plausible window of each
+	--> other; an executor that returns unrelated numbers per call is caught by
+	--> a spread test over the sorted samples.
+	if #_h_samples >= 6 then
+		local sorted = {}
+		for _h_i = 1, #_h_samples do sorted[_h_i] = _h_samples[_h_i] end
+		table.sort(sorted)
+		local span = sorted[#sorted] - sorted[1]
+		local lowest = sorted[1]
+		--> A heap that spreads ten objects over more than 512 MB, or that jumps
+		--> past a 64 KB window between neighbours, is not a real allocator.
+		if span > 536870912 then
+			_h_kill()
+		end
+		--> Real allocations land in a tight cluster: the median gap between
+		--> neighbouring addresses is tiny compared to the total span. A spoof
+		--> that scatters addresses evenly has gaps close to span / (n - 1).
+		local gaps = {}
+		for _h_i = 2, #sorted do
+			gaps[#gaps + 1] = sorted[_h_i] - sorted[_h_i - 1]
+		end
+		table.sort(gaps)
+		local median = gaps[math.floor(#gaps / 2) + 1]
+		local mean = span / #gaps
+		if median > 8388608 then
+			--> Neighbours are megabytes apart: not one allocator.
+			_h_kill()
+		elseif mean > 0 and median > mean * 64 then
+			--> Wildly uneven: address generation is synthetic.
+			_h_kill()
+		end
+		--> Even a evenly-spread fake is caught: uniform gaps over a huge span
+		--> have a median far above what a real heap ever produces.
+		if median > 1048576 and (#sorted >= 8) then
+			_h_kill()
+		end
+		--> The lowest address must be well clear of the null page.
+		if lowest < _h_floor then
+			_h_kill()
+		end
+	end
+
+	--> getgc must describe a live heap. Every real game instance holds thousands
+	--> of objects; the weakest real client still reports over a thousand. A
+	--> sandbox handing back a handful of values is caught here.
+	if _h_type(_h_getgc) == "function" then
+		local ok, arr = _h_pcall(_h_getgc)
+		if ok and _h_type(arr) == "table" and #arr < 800 then
+			_h_kill()
+		end
+	end
+
+	--> hookfunction must be self-consistent. A working hookfunction returns a
+	--> callable replacement, and calling that replacement must reach the
+	--> original. An executor whose hookfunction is a stub returns nil, a table
+	--> or a function that errors -- all of which are detections.
+	local _h_hook = hookfunction
+	if _h_type(_h_hook) == "function" then
+		local marker = "__ARKA_HOOK_PROBE__"
+		local original = function(a) return marker, a end
+		local ok, hooked = _h_pcall(_h_hook, original, function(...) return marker .. "_H", ... end)
+		if not ok then
+			--> A hookfunction that raises is a stub, not a hook.
+			_h_kill()
+		elseif _h_type(hooked) ~= "function" then
+			--> Real hookfunction hands back the ORIGINAL function. Anything that
+			--> is not callable means the hook layer is broken.
+			_h_kill()
+		else
+			local rok, r1, r2 = _h_pcall(hooked, "x")
+			if not rok then
+				--> The returned "original" cannot be called at all.
+				_h_kill()
+			elseif r1 ~= marker then
+				--> Calling the returned original did not reach the original body:
+				--> the hook layer replaced it with something else.
+				_h_kill()
+			end
+			--> A no-op layer returns the argument untouched AND never installs
+			--> anything. A genuine layer must hand back a distinct handle, because
+			--> it has to wrap or replace the body to observe the call. Identity
+			--> with the argument is therefore the no-op signature, while a
+			--> rebuilt wrapper (the shape real executors return) stays distinct
+			--> and passes.
+			if _h_type(_h_rawequal) == "function" and _h_rawequal(hooked, original) then
+				_h_kill()
+			end
+		end
+	end
+
+	--> iscclosure/islclosure must agree with what they are asked about. A
+	--> closure cannot be both, and a C function must not report as a Lua one.
+	local isc, isl = iscclosure, islclosure
+	if _h_type(isc) == "function" and _h_type(isl) == "function" then
+		local cnative = function() return 1 end
+		local cok, is_c = _h_pcall(isc, cnative)
+		local lok, is_l = _h_pcall(isl, cnative)
+		if cok and lok and is_c == true and is_l == true then
+			_h_kill()
+		end
+		local both = 0
+		for _h_i = 1, 8 do
+			local f = function() return _h_i end
+			local a = _h_pcall(isc, f)
+			local b = _h_pcall(isl, f)
+			if a == true and b == true then
+				both = both + 1
+			end
+		end
+		if both >= 8 then
+			_h_kill()
+		end
+	end
+
+	--> checkcaller must agree with execute context. When it exists and claims
+	--> not to be a caller while running in the caller's own thread, the hook
+	--> layer is lying.
+	local cc = checkcaller
+	if _h_type(cc) == "function" then
+		local ok, inside = _h_pcall(cc)
+		if ok and inside == false then
+			_h_kill()
+		end
+	end
+
+	--> getnameinfo / getinfo on a known C global must not be rewritten. A
+	--> hook layer that reports every function as a Lua closure is detected.
+	local gni = debug and debug.getinfo
+	if _h_type(gni) == "function" then
+		local ok, info = _h_pcall(gni, setmetatable, "S")
+		if ok and _h_type(info) == "table" and info.what ~= nil and info.what ~= "C" then
+			_h_kill()
+		end
+	end
+end --@he
+	]==]
+	hardened = hardened:gsub("TRAPCALL", trap .. "()")
+	--> The markers only exist so the family can be located; the family itself is
+	--> gated by DeepHarden, so they are simply dropped here.
+	hardened = hardened:gsub("%-%-@h[se][^\\n]*", "")
+	if self.DeepHarden == true then
+		code = code .. hardened .. "\\n"
+	end
+
 
 	if engineGrid then
 		local block = ENGINE_BLOCK
@@ -13445,7 +13676,7 @@ return {
     Presets = Presets;
 }
 
-`};function d(e){let t=``;for(;e.includes(`]${t}]`)||e.endsWith(`]${t}`);)t+=`=`;return`[${t}[${e}]${t}]`}let f=null;function p(e){if(typeof process<`u`&&process.versions?.node){let t=e.startsWith(`/@fs/`)?e.slice(4):e;if(t.startsWith(`file://`))try{return new URL(t).pathname.replace(/^\/([A-Za-z]:)/,`$1`)}catch{}return t=t.replace(/^\/([A-Za-z]:)/,`$1`),t}return e}async function m(){return f||(f=import(`./dist-DiRs1foe.js`).then(e=>/* @__PURE__ */ c(e.default,1)).then(e=>{let t=globalThis.wasmoon?.LuaFactory,n=e.LuaFactory,r=e.default?.LuaFactory,i=t??n??r;if(typeof i!=`function`)throw Error(`Unable to resolve LuaFactory export from wasmoon.`);return i}),f)}const h=Object.entries(u).map(([e,t])=>{let n=`@/src/${e.split(`.`).join(`/`)}.lua`;return`
+`};function d(e){let t=``;for(;e.includes(`]${t}]`)||e.endsWith(`]${t}`);)t+=`=`;return`[${t}[${e}]${t}]`}let f=null;function p(e){if(typeof process<`u`&&process.versions?.node){let t=e.startsWith(`/@fs/`)?e.slice(4):e;if(t.startsWith(`file://`))try{return new URL(t).pathname.replace(/^\/([A-Za-z]:)/,`$1`)}catch{}return t=t.replace(/^\/([A-Za-z]:)/,`$1`),t}return e}async function m(){return f||(f=import(`./dist-DsHb8lVZ.js`).then(e=>/* @__PURE__ */ c(e.default,1)).then(e=>{let t=globalThis.wasmoon?.LuaFactory,n=e.LuaFactory,r=e.default?.LuaFactory,i=t??n??r;if(typeof i!=`function`)throw Error(`Unable to resolve LuaFactory export from wasmoon.`);return i}),f)}const h=Object.entries(u).map(([e,t])=>{let n=`@/src/${e.split(`.`).join(`/`)}.lua`;return`
 package.preload[ ${d(e)} ] = function(...)
   local chunk, err = load(${d(t)}, ${d(n)}, "t")
   if not chunk then
