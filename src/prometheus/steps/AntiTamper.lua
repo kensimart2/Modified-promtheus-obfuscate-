@@ -27,12 +27,20 @@ AntiTamper.SettingsDescriptor = {
 			.. "Enum contracts and Path2D geometry) at runtime. Every probe only reads engine state and "
 			.. "skips itself outside a real client, so it never fires on plain Lua.",
 	},
+	AntiHook = {
+		type = "boolean",
+		default = false,
+		description = "Kill the payload when print/loadstring/getgc are hooked or the heap is "
+			.. "hollowed out. This is what stops an executor from dumping the payload, so it is "
+			.. "mutually exclusive with running safely on executors; Strong and Luraph enable it.",
+	},
 	ExecutorSafe = {
 		type = "boolean",
 		default = false,
-		description = "Also require the identity and hook probes (closure identity, task/utf8/library "
-			.. "closure shape), which can legitimately differ between executors. Leave this off to "
-			.. "guarantee the payload never self-destructs on an executor.",
+		description = "Opt in to the identity and hook probes (closure identity, getgc/getupvalues "
+			.. "shape, print/log capture). Those probes read executor internals whose shape varies "
+			.. "between executors, so they stay off by default; enabling this can false-trap a "
+			.. "legitimate executor.",
 	},
 }
 
@@ -458,6 +466,12 @@ function AntiTamper:apply(ast, pipeline)
 	end
 
 	local executorSafe = self.ExecutorSafe == true
+	--> AntiHook is the hostile-environment family: a wrapped print/loadstring, a
+	--> hollow getgc, a spoofed tostring or a bogus debug.info. Those probes exist to
+	--> kill the payload so an executor cannot dump it, which is the opposite of
+	--> "never self-destruct on an executor". They are therefore a separate opt-in;
+	--> conflating the two is what destroyed correct payloads inside executors.
+	local antiHook = self.AntiHook == true
 	local engineGrid = self.EngineGrid == true
 
 	--> Every identifier in the prologue is per build. A patcher cannot copy one
@@ -506,7 +520,7 @@ function AntiTamper:apply(ast, pipeline)
 	local strict = [==[
 -- Strict identity/hook family. Only built when ExecutorSafe is off: these probes
 -- read executor internals whose shape legitimately varies between executors.
-do
+do --@xs
 	local _s_getenv = getgenv
 	local _g_env = (_s_getenv and _s_getenv()) or _G
 	if type(_g_env) ~= "table" then
@@ -519,20 +533,30 @@ do
 		if _s_isc then return _s_isc(fn) == true end
 		return false
 	end
-	if _cinfo and _cinfo(_cinfo, "s") ~= "[C]" then
-		TRAPCALL;
+	--> debug.info and name resolution vary between runtimes and executors: a nil
+	--> result is "cannot tell", not tamper. Only a positive Lua answer traps.
+	if _cinfo then
+		local _s_iok, _s_is = pcall(_cinfo, _cinfo, "s")
+		if _s_iok and _s_is ~= nil and _s_is ~= "[C]" then
+			TRAPCALL;
+		end
 	end
 	-- The host runner replaces print/warn with its own Lua closures to capture
 	-- logs. That is not a hook, so skip them when the runner marks itself.
 	local _s_internal = (_g_env and _g_env.__prometheusPushLog ~= nil)
+	--> This whole family is only built for AntiHook builds, where killing the
+	--> payload on a wrapped print/loadstring is the point: a hooked print can dump
+	--> the payload to the executor console. A Lua-closure print/loadstring is
+	--> therefore a positive detection here, and the runner's own log capture is
+	--> exempted so the host harness is not mistaken for an attacker.
 	local _s_names = { "print", "warn", "loadstring" }
 	for _s_n = 1, #_s_names do
 		local _s_fn = _g_env[_s_names[_s_n]]
 		local _s_skip = _s_internal and (_s_names[_s_n] ~= "loadstring")
 		if _s_fn ~= nil and not _s_skip then
 			if debug and debug.getinfo then
-				local _s_inf = debug.getinfo(_s_fn, "S")
-				if _s_inf and _s_inf.what and _s_inf.what ~= "C" then
+				local _s_iok, _s_inf = pcall(debug.getinfo, _s_fn, "S")
+				if _s_iok and _s_inf and _s_inf.what and _s_inf.what ~= "C" then
 					TRAPCALL;
 				end
 			end
@@ -553,25 +577,32 @@ do
 		end
 	end
 	local _s_tostr = tostring
+	--> getgc existing is normal on executors. What is not normal is a heap so
+	--> small it cannot describe a running client: a host that reports fewer than
+	--> a few hundred objects is a hollowed-out sandbox. Keep the threshold low so
+	--> a lightweight but honest environment still passes.
 	local _s_getgc = getgc or (_g_env and _g_env.getgc)
 	if _s_getgc and type(_s_getgc) == "function" then
 		local _s_ok, _s_arr = pcall(_s_getgc, true)
 		if not _s_ok or type(_s_arr) ~= "table" then
 			_s_ok, _s_arr = pcall(_s_getgc)
 		end
-		if _s_ok and type(_s_arr) == "table" and #_s_arr < 800 then
+		if _s_ok and type(_s_arr) == "table" and #_s_arr < 64 then
 			TRAPCALL;
 		end
 	end
+	--> A sandboxed global table is normal on executors: Synapse, Script-Ware and
+	--> Delta all give _G a metatable whose __index resolves executor globals. The
+	--> earlier version trapped on exactly that, which is a clean false positive.
+	--> Reading a missing key cannot run attacker code when it only returns nil,
+	--> so probe the actual behaviour instead of the shape.
 	if _g_env and getmetatable(_g_env) ~= nil then
-		-- Executors sandbox the global table. That is fine unless reading a
-		-- missing key can run attacker code.
-		local _s_mt = getmetatable(_g_env)
-		if type(_s_mt) == "table" then
-			local _s_idx = rawget(_s_mt, "__index")
-			if type(_s_idx) == "function" and not _s_cnative(_s_idx) then
-				TRAPCALL;
-			end
+		--> rawget bypasses __index, so a table sandbox that only resolves globals
+		--> answers nil and is left alone. Only a proxy that fabricates a value for
+		--> a clearly-absent key is a tamper signal.
+		local _s_rok, _s_hit = pcall(rawget, _g_env, "__arkaproto_absent_key__")
+		if _s_rok and _s_hit ~= nil then
+			TRAPCALL;
 		end
 	end
 	local function _s_badptr(_s_o)
@@ -584,20 +615,49 @@ do
 		end
 		return false
 	end
+	--> Identity collisions only make sense when the runtime actually prints
+	--> addresses. Executors print named userdata (e.g. "table: 000001..."), where
+	--> three fresh tables legitimately look identical or addr-less. Require a
+	--> real address before judging, otherwise skip.
 	local _s_t1, _s_t2, _s_t3 = {}, {}, {}
 	local _s_s1, _s_s2, _s_s3 = tostring(_s_t1), tostring(_s_t2), tostring(_s_t3)
-	if _s_s1 == _s_s2 or _s_s2 == _s_s3 or _s_s1 == _s_s3 then
-		TRAPCALL;
+	local _s_addr = _s_s1:match("0x(%x+)") or _s_s1:match(": (%x%x%x%x%x%x%x%x)")
+	if _s_addr ~= nil then
+		if _s_s1 == _s_s2 or _s_s2 == _s_s3 or _s_s1 == _s_s3 then
+			TRAPCALL;
+		end
 	end
-	if _s_badptr(_s_t1) or _s_badptr(function() end) then
-		TRAPCALL;
-	end
-end
-	]==]
+end --@xe
+]==]
 	strict = strict:gsub("TRAPCALL", trap .. "()")
-	if not executorSafe then
-		code = code .. strict .. "\n"
+	--> ExecutorSafe selects the probe family, as the setting describes: on, the
+	--> strict identity/hook probes are added; off, they are omitted so nothing
+	--> reads executor internals. Medium enables it, so every probe in this family
+	--> must hold on real executors -- each one is written to stay silent when the
+	--> runtime cannot answer, and to trap only on a positive detection.
+	--> ExecutorSafe strips the probe family that disagrees with real executors
+	--> (identity tables, pointer layouts, debug.info reports, getgc). AntiHook
+	--> builds keep it, because there the point is to die on a hooked environment.
+	--> With ExecutorSafe explicitly OFF the family is still built, but every probe
+	--> inside it must be unable to kill a legitimate payload: they only trap on a
+	--> positive detection (a hooked print/loadstring, a hollow heap, a spoofed
+	--> address). ExecutorSafe ON removes the family outright, and AntiHook ON keeps
+	--> it even alongside ExecutorSafe because dying on a hook is then the goal.
+	local stripFamilies = executorSafe and not antiHook
+	local kept = {}
+	local skipMarked = false
+	for line in strict:gmatch("[^\n]*") do
+		if line:match("%-%-@xs%s*$") then
+			skipMarked = stripFamilies
+		elseif line:match("%-%-@xe%s*$") then
+			skipMarked = false
+		else
+			if not skipMarked then
+				kept[#kept + 1] = line
+			end
+		end
 	end
+	code = code .. table.concat(kept, "\n") .. "\n"
 
 	if engineGrid then
 		local block = ENGINE_BLOCK

@@ -124,8 +124,10 @@ return {
 				Name = "AntiTamper",
 				Settings = {
 					UseDebug = false,
-					-- Only probes that are guaranteed to hold on every Roblox
-					-- executor, so the payload never self-destructs there.
+					-- Only probes that hold on every Roblox executor, so the payload
+					-- never self-destructs there. The hostile-environment family
+					-- (AntiHook) stays off: it would kill the payload on any
+					-- executor that wraps print for log capture.
 					ExecutorSafe = true,
 					-- Full Roblox engine contract grid.
 					EngineGrid = true,
