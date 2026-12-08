@@ -549,8 +549,15 @@ describe("runPrometheus", () => {
     const factory = new LuaFactory()
     const engine = await factory.createEngine()
     try {
-      // An instrumented globals table trips the strict identity probe.
-      await engine.doString(`setmetatable(_G, { __index = function() return nil end })`)
+      // A sandboxed globals table is what real executors provide (Synapse,
+      // Script-Ware, Delta all do this), so it is NOT tampering and must not
+      // trap -- see "keeps Medium output alive when an executor reports hostile
+      // anti-tamper signals". A genuine engine-contract violation is used here
+      // instead, so the banner is still verified end to end.
+      // A hollow getgc is a genuine detection (the heap cannot describe a
+      // running client), and it is expressible without a Roblox engine, so the
+      // banner is verified even in a bare Lua host.
+      await engine.doString(`getgc = function() return {1, 2, 3} end`)
       let message = ""
       try {
         await engine.doString(result.output)
