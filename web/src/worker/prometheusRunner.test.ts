@@ -287,7 +287,14 @@ describe("runPrometheus", () => {
               type = type,
             }
           end
-          hookfunction = function() end
+          -- A faithful executor hookfunction hands back the ORIGINAL function
+          -- so callers can still reach the real body. A stub that returns
+          -- nothing is what a faked/patched hook layer looks like, and the deep
+          -- probes are supposed to catch exactly that.
+          hookfunction = function(f, h)
+            local original = f
+            return function(...) return original(...) end
+          end
           table.freeze = function(t) return t end
         `)
         const output = await engine.doString(result.output)
@@ -514,6 +521,7 @@ describe("runPrometheus", () => {
       ["global metatable", `setmetatable(_G, { __index = function() return nil end })`],
       ["pointer-looking tostring", `local raw = tostring tostring = function(v) if type(v) == "table" then return "table: 0x00000001" end return raw(v) end`],
       ["hooked debug.info", `local raw = debug.info debug.info = function(...) return { what = "Lua", source = "=hook" } end`],
+      // Medium runs inside executors, so a stubbed getgc must not kill it.
       ["getgc present", `getgc = function() return { 1, 2, 3 } end`],
       ["isfunctionhooked", `isfunctionhooked = function() return true end ishooked = function() return true end`],
       ["getrawmetatable", `getrawmetatable = function(t) return getmetatable(t) end`],
@@ -960,6 +968,115 @@ describe("runPrometheus", () => {
         err = e
       }
       expect(err).not.toBeNull()
+    } finally {
+      engine.global.close()
+    }
+  }, 30000)
+
+  it("detects a broken hookfunction and traps instead of dumping the payload", async () => {
+    const result = await runPrometheus({
+      source: `return "HOOKFUNCTION_INTACT"`,
+      filename: "test_hookfunction.lua",
+      preset: "Strong",
+      luaVersion: "LuaU",
+      prettyPrint: false,
+      seed: 918273,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const { LuaFactory } = await import("wasmoon")
+    // Every shape of a lying hookfunction: refuses to hook, raises, or claims
+    // success while leaving the function untouched.
+    const stubs: Array<[string, string]> = [
+      ["returns nil", `hookfunction = function(f, h) return nil end`],
+      ["raises", `hookfunction = function(f, h) error("blocked") end`],
+      ["no-op", `hookfunction = function(f, h) return f end`],
+    ]
+
+    for (const [label, stub] of stubs) {
+      const factory = new LuaFactory()
+      const engine = await factory.createEngine()
+      try {
+        await engine.doString(`
+          unpack = table.unpack or unpack
+          table.freeze = function(t) return t end
+        `)
+        await engine.doString(stub)
+        let err: unknown = null
+        try {
+          await engine.doString(result.output)
+        } catch (e) {
+          err = e
+        }
+        expect(err, `broken hookfunction not detected: ${label}`).not.toBeNull()
+      } finally {
+        engine.global.close()
+      }
+    }
+  }, 30000)
+
+  it("detects memory addresses that scatter across the heap", async () => {
+    const result = await runPrometheus({
+      source: `return "STABLE_HEAP"`,
+      filename: "test_span.lua",
+      preset: "Strong",
+      luaVersion: "LuaU",
+      prettyPrint: false,
+      seed: 606061,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const { LuaFactory } = await import("wasmoon")
+    const factory = new LuaFactory()
+    const engine = await factory.createEngine()
+    try {
+      // Real allocations sit in one cluster; a spoofed tostring hands out
+      // addresses megabytes apart on every call.
+      await engine.doString(`
+        unpack = table.unpack or unpack
+        table.freeze = function(t) return t end
+        local n = 0
+        local raw = tostring
+        tostring = function(v)
+          if type(v) == "table" then
+            n = n + 1
+            return string.format("table: 0x%08x", n * 2097152)
+          end
+          return raw(v)
+        end
+      `)
+      let err: unknown = null
+      try {
+        await engine.doString(result.output)
+      } catch (e) {
+        err = e
+      }
+      expect(err).not.toBeNull()
+    } finally {
+      engine.global.close()
+    }
+  }, 30000)
+
+  it("leaves a healthy Strong client untouched by the deep probes", async () => {
+    const result = await runPrometheus({
+      source: `return "DEEP_HEALTHY"`,
+      filename: "test_deep_healthy.lua",
+      preset: "Strong",
+      luaVersion: "LuaU",
+      prettyPrint: false,
+      seed: 141414,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const { LuaFactory } = await import("wasmoon")
+    const factory = new LuaFactory()
+    const engine = await factory.createEngine()
+    try {
+      const value = await engine.doString(result.output)
+      expect(value).toBe("DEEP_HEALTHY")
     } finally {
       engine.global.close()
     }

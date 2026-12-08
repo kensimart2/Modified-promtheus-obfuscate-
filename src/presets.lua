@@ -182,6 +182,12 @@ return {
 				Settings = {
 					UseDebug = false,
 					AntiHook = true,
+					-- Strong is the anti-reverse-engineering preset, so the deep
+					-- probes live here: a stubbed hookfunction, addresses that are
+					-- too low or scattered, and a hollowed getgc heap. They stay out
+					-- of Medium, which must survive a real executor where those
+					-- globals are legitimately replaced.
+					DeepHarden = true,
 				},
 			},
 			{ Name = "Vmify", Settings = {} },
