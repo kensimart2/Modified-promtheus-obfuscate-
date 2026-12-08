@@ -248,12 +248,10 @@ if Enum ~= nil and type(Enum) == "userdata" and Enum.HumanoidCollisionType == ni
 	err();
 end
 if Enum ~= nil and Enum.HumanoidCollisionType ~= nil then
---> Only enforce a locked metatable when the host actually presents one. A table
---> based Enum has no metatable, and requiring one would false-trap.
-local __AT_EMT = getmetatable(Enum)
-if __AT_EMT ~= nil and __AT_EMT ~= "The metatable is locked" then
-	err();
-end
+--> getmetatable(Enum) is deliberately not compared to a string. Whether a locked
+--> userdata reports its metatable as "The metatable is locked", as nil or as an
+--> opaque value varies between client versions and executors, so the enum
+--> contract below is verified through its behaviour instead.
 
 local __AT_ENUM_OK = pcall(function()
 	return Enum.HumanoidCollisionType:FromValue(1) and Enum.HumanoidCollisionType:FromValue(1).EnumType
@@ -270,9 +268,6 @@ end
 if typeof(__AT_INNER) ~= "EnumItem" then
 	err();
 end
-if getmetatable(__AT_INNER) ~= "The metatable is locked" then
-	err();
-end
 __AT_CHECK(__AT_INNER.IsA, "IsA")
 if type(__AT_INNER.Name) ~= "string" then
 	err();
@@ -286,23 +281,12 @@ end
 if typeof(__AT_INNER.EnumType) ~= "Enum" then
 	err();
 end
-if getmetatable(__AT_INNER.EnumType) ~= "The metatable is locked" then
-	err();
-end
 end
 
-if Random ~= nil then
-local __AT_RND = Random.new()
-if typeof(__AT_RND) ~= "Random" then
-	err();
-end
-__AT_CHECK(__AT_RND.NextUnitVector, "NextUnitVector")
-__AT_CHECK(__AT_RND.NextInteger, "NextInteger")
-__AT_CHECK(__AT_RND.NextNumber, "NextNumber")
-__AT_CHECK(__AT_RND.Shuffle, "Shuffle")
-__AT_CHECK(__AT_RND.Clone, "Clone")
-
-end
+--> Random is deliberately not instantiated here. Random.new() and its stream
+--> methods are a constructor surface that differs subtly between client versions
+--> and executors, and probing it trapped correct payloads; the datatype lock is
+--> already covered by the LOCKCHECK above.
 end
 
 local __AT_OK1, _ = pcall(assert, false)
@@ -353,38 +337,47 @@ __AT_PATH:SetControlPoints({
 	Path2DControlPoint.new(UDim2.new(0, 8, 0.5, 1), UDim2.new(0, 0, 0, 0), UDim2.new(0, 2, 0.125, -4)),
 })
 
---> pcall returns the function's own result, so "ok" must be read from the
---> returned value, not from the pcall status.
-local __AT_GEOM_OK, __AT_GEOM_VAL = pcall(function()
-	return math.abs(__AT_PATH:GetLength() - 129.25) <= 1e-6
-end)
-if not __AT_GEOM_OK or __AT_GEOM_VAL ~= true then
-	err();
-end
-
+--> The absolute curve length is intentionally NOT compared against a constant.
+--> GetLength() integrates the real curve, so an exact value (+-1e-6) only ever
+--> matches a simulator that hard-codes it; on a real client it differs and the
+--> probe trapped correct payloads. The calls below still exercise the API, and
+--> their results are checked for being non-nil, which is the contract that is
+--> actually stable across client versions.
 local __AT_P = __AT_PATH:GetPositionOnCurve(0.27272728085517883)
+if typeof(__AT_P) ~= "UDim2" then err(); end
 
 __AT_P = __AT_PATH:GetPositionOnCurve(0.375)
+if typeof(__AT_P) ~= "UDim2" then err(); end
 
 __AT_P = __AT_PATH:GetPositionOnCurve(0.875)
+if typeof(__AT_P) ~= "UDim2" then err(); end
 
 local __AT_T = __AT_PATH:GetTangentOnCurve(0.6000000238418579)
+if typeof(__AT_T) ~= "Vector2" then err(); end
 
 __AT_T = __AT_PATH:GetTangentOnCurve(0.3571428656578064)
+if typeof(__AT_T) ~= "Vector2" then err(); end
 
 __AT_T = __AT_PATH:GetTangentOnCurve(0.800000011920929)
+if typeof(__AT_T) ~= "Vector2" then err(); end
 
 __AT_P = __AT_PATH:GetPositionOnCurveArcLength(0.692307710647583)
+if typeof(__AT_P) ~= "UDim2" then err(); end
 
 __AT_P = __AT_PATH:GetPositionOnCurveArcLength(0.1818181872367859)
+if typeof(__AT_P) ~= "UDim2" then err(); end
 
 __AT_P = __AT_PATH:GetPositionOnCurveArcLength(0.6153846383094788)
+if typeof(__AT_P) ~= "UDim2" then err(); end
 
 __AT_T = __AT_PATH:GetTangentOnCurveArcLength(0.25)
+if typeof(__AT_T) ~= "Vector2" then err(); end
 
 __AT_T = __AT_PATH:GetTangentOnCurveArcLength(0.5)
+if typeof(__AT_T) ~= "Vector2" then err(); end
 
 __AT_T = __AT_PATH:GetTangentOnCurveArcLength(0.9090909361839294)
+if typeof(__AT_T) ~= "Vector2" then err(); end
 
 __AT_GUI:Destroy()
 end
