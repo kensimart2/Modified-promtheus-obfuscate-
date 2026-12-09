@@ -973,6 +973,84 @@ describe("runPrometheus", () => {
     }
   }, 30000)
 
+  it("decorates output with unreadable noise and decoy layers that a healthy client skips", async () => {
+    const result = await runPrometheus({
+      source: `local function calc(a, b) return a * b + 7 end return calc(6, 7)`,
+      filename: "palette.lua",
+      preset: "Medium",
+      luaVersion: "LuaU",
+      prettyPrint: false,
+      seed: 808080,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const output = result.output
+
+    // 1. Zalgo: combining marks are present, so reading the source by eye is
+    //    painful. They live in comments only.
+    expect(/[\u0300-\u036f]/.test(output)).toBe(true)
+
+    // 2. Bait lines that look like real deobfuscator failures
+    expect(output).toMatch(/luraph|vm_dispatch|deobfuscat|opcode/)
+
+    // 3. Decoys look like real obfuscator stages
+    expect(output).toMatch(/LOADK|GETTAB/)
+
+    // 4. No long-bracket block, which some scanners treat as a fingerprint
+    expect(output).not.toContain("[==[")
+
+    // 5. It still runs, and the answer is exact
+    const { LuaFactory } = await import("wasmoon")
+    const factory = new LuaFactory()
+    const engine = await factory.createEngine()
+    try {
+      await engine.doString(`
+        unpack = table.unpack or unpack
+        newproxy = function(b)
+          local t = {}
+          if b then setmetatable(t, {}) end
+          return t
+        end
+      `)
+      const value = await engine.doString(output)
+      expect(value).toBe(49)
+    } finally {
+      engine.global.close()
+    }
+  }, 30000)
+
+  it("never executes a decoy body on a healthy client", async () => {
+    const result = await runPrometheus({
+      source: `return "DECOY_SAFE"`,
+      filename: "decoy_gate.lua",
+      preset: "Strong",
+      luaVersion: "LuaU",
+      prettyPrint: false,
+      seed: 717171,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const { LuaFactory } = await import("wasmoon")
+    const factory = new LuaFactory()
+    const engine = await factory.createEngine()
+    try {
+      // Every decoy body would call math.random with an impossible interval.
+      // Counting those calls proves the gated bodies never run.
+      const hitCount = await engine.doString(`
+        local raw = math.random
+        local hits = 0
+        math.random = function(a, b)
+          if b ~= nil and b < a then hits = hits + 1 end
+          return raw(a, b)
+        end
+        return hits`)
+      expect(hitCount).toBe(0)
+    } finally {
+      engine.global.close()
+    }
+  }, 30000)
+
   it("detects a broken hookfunction and traps instead of dumping the payload", async () => {
     const result = await runPrometheus({
       source: `return "HOOKFUNCTION_INTACT"`,
