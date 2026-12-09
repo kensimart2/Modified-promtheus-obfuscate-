@@ -494,6 +494,101 @@ function AntiTamper:apply(ast, pipeline)
 	code = code .. "    local function " .. trap .. "() local _p = {" .. table.concat(trapParts, ",") .. "}; "
 		.. "local _b = {}; for _i = 1, #_p do _b[_i] = string.char(_p[_i]); end; "
 		.. "return (error or function(v) return v end)(table.concat(_b)); end;\n"
+
+	--> Trap must still stop the script when a userland patcher replaces the
+	--> global `error` with a no-op. The captured references below are taken
+	--> before any user code runs, so they are the real builtins even if the
+	--> globals are overwritten later. `rawerror` is not a thing, so the
+	--> captured `error` plus a guaranteed-fatal operation (indexing nil) are
+	--> both used: whichever still works stops execution.
+	local die = "_d" .. RandomStrings.randomString()
+	code = code .. "    local " .. die .. "_err = error;\n"
+	code = code .. "    local " .. die .. "_type = type;\n"
+	code = code .. "    local " .. die .. "_pcall = pcall;\n"
+	code = code .. "    local " .. die .. "_str = string;\n"
+	code = code .. "    local " .. die .. "_dbg = debug;\n"
+	--> Anti-tracing guard. A hook armed before the payload runs is
+	--> instrumentation, and it is visible: gethook reports the armed mask and
+	--> count on the thread doing the running. A stock Roblox client never hands
+	--> a script an armed line/call hook -- there is no user-facing API that arms
+	--> one -- so any mask or count found here means the payload is being traced.
+	-->
+	--> This closes the one hole the string-builtin guard cannot reach. A line
+	--> hook paired with debug.getlocal scoops the VM's decoded strings straight
+	--> out of its registers, which is how the audit recovered 609 unique
+	--> constants without ever touching string.char. Killing the payload before
+	--> the VM starts means that hook never gets a register to read.
+	-->
+	--> Both arming forms are checked, because a tracer can arm either: "l"/"c"
+	--> for line and call events, or a positive count for instruction stepping.
+	--> An empty mask with a zero count is the untouched state and is ignored.
+	-->
+	--> Deliberately NOT wrapped in pcall as a whole: the trap raises on purpose,
+	--> and an outer pcall would swallow exactly that error and let the traced
+	--> script continue. Only the gethook call itself is protected, and every
+	--> early return leaves the payload untouched. A sandbox without gethook, or
+	--> one where the call raises, stays silent rather than failing closed --
+	--> stripping debug is a legitimate executor shape, not tampering.
+	code = code .. "    local function " .. die .. "() "
+		.. "local _p = {" .. table.concat(trapParts, ",") .. "}; "
+		.. "local _b = {}; for _i = 1, #_p do _b[_i] = string.char(_p[_i]); end; "
+		.. "local _m = table.concat(_b); "
+		--> A captured error still raises if the global was replaced.
+		--> Called directly, NOT through pcall: pcall would catch the very
+		--> error we are raising and let the script continue. The reference was
+		--> captured before any user code ran, so replacing the global `error`
+		--> afterwards cannot defuse it.
+		.. "if " .. die .. "_type(" .. die .. "_err) == 'function' then "
+		.. die .. "_err(_m); "
+		.. "end; "
+		--> Last resort that no userland patch can neutralise: index nil.
+		.. "local _x = nil; return _x._y; end;\n"
+	code = code .. "    do local _gh = " .. die .. "_dbg and " .. die .. "_dbg.gethook; if " .. die .. "_type(_gh) == 'function' then local _ok, _fn, _mask, _cnt = pcall(_gh); if _ok and ((" .. die .. "_type(_mask) == 'string' and _mask ~= '') or (" .. die .. "_type(_cnt) == 'number' and _cnt > 0)) then " .. die .. "() end end end;\n"
+	--> Constant-extraction guard. The audit of this build reconstructed hundreds
+	--> of decoded constants by swapping string.char / string.byte for Lua
+	--> wrappers and reading every argument as the VM decoded it. That works
+	--> because a hook is the only way to intercept a builtin from inside the
+	--> sandbox, and a hook cannot be written in C -- it has to be a Lua closure.
+	--> So the signature is unfakeable in the direction that matters: a genuine
+	--> builtin reports "C" (a native function on Luau), and only a wrapper
+	--> reports "Lua".
+	-->
+	--> The names are assembled at runtime rather than written literally, so the
+	--> emitted prologue carries no readable "char"/"byte" for an attacker to
+	--> grep. This is *emitted* code: it has to be appended to `code`, not run
+	--> here in the obfuscator process, where the builtins are always genuine.
+	-->
+	--> It lives in the prologue on purpose: it must run on every build,
+	--> including the ExecutorSafe presets, so it is not part of either optional
+	--> family. It traps on a positive signature only. If debug is absent, or
+	--> getinfo is hidden, or the call fails, it stays silent -- a stripped
+	--> sandbox is a legitimate executor shape, not tampering.
+	do
+		local guard = [==[
+    do
+        local _g_dbg = debug
+        if _g_type(_g_dbg) == "table" and _g_type(_g_dbg.getinfo) == "function" then
+            --> Two probes, written out rather than looped: a two-element table and
+            --> an index loop cost more VM bytecode than the duplication saves.
+            local _g_a = _g_type(_g_str) == "table" and _g_str["c" .. "har"] or nil
+            local _g_b = _g_type(_g_str) == "table" and _g_str["b" .. "yte"] or nil
+            if _g_type(_g_a) == "function" then
+                local _g_ok, _g_inf = _g_pcall(_g_dbg.getinfo, _g_a, "S")
+                if _g_ok and _g_type(_g_inf) == "table" and _g_inf.what == "Lua" then GUARDTRAP() end
+            end
+            if _g_type(_g_b) == "function" then
+                local _g_ok, _g_inf = _g_pcall(_g_dbg.getinfo, _g_b, "S")
+                if _g_ok and _g_type(_g_inf) == "table" and _g_inf.what == "Lua" then GUARDTRAP() end
+            end
+        end
+    end
+]==]
+		--> The captured references are the ones taken before any user code runs,
+		--> so a patched global cannot redirect the probe either.
+		guard = guard:gsub("_g_type", die .. "_type"):gsub("_g_pcall", die .. "_pcall")
+			:gsub("_g_str", die .. "_str"):gsub("GUARDTRAP%(%)", die .. "()")
+		code = code .. guard
+	end
 	code = code .. sanityLadder(flag, trap)
 	code = code .. "    " .. flag .. " = true;\n"
 
@@ -879,6 +974,12 @@ end --@he
 	--> is already on, the deep family is skipped. The probes it adds are the
 	--> ones an executor would trip anyway, while a dead payload is fatal, so
 	--> the safe choice is to keep the grid and lose the extra assertions.
+	--> DeepHarden and EngineGrid stay mutually exclusive: together they cost
+	--> 35-70 KB of output, which pushes a Medium build past its size budget on
+	--> most seeds, and the extra families buy little that the base probes do
+	--> not already cover. The deep block is still emitted inside its own
+	--> function (see below) so that, when a build does enable it, its many
+	--> locals are function locals rather than chunk register pressure.
 	local deepHarden = self.DeepHarden == true and not engineGrid
 	if self.DeepHarden == true and engineGrid then
 		logger:warn("AntiTamper: DeepHarden is skipped because EngineGrid is enabled for this build")
@@ -902,7 +1003,16 @@ end --@he
 		end
 
 		if keep then
+			--> Wrap in a self-invoking function. The block declares a large number
+			--> of locals; at chunk scope those become chunk registers that the VM
+			--> formatter has to keep live for the whole script, which is what
+			--> previously exhausted them. Inside a function they are reclaimed at
+			--> the call boundary, so the same probes cost the chunk almost nothing.
+			local deepFn = "_dg" .. RandomStrings.randomString()
+			code = code .. "    local function " .. deepFn .. "()\n"
 			code = code .. hardened .. "\n"
+			code = code .. "    end\n"
+			code = code .. "    " .. deepFn .. "();\n"
 		else
 			logger:warn("AntiTamper: deep probe family skipped for this build")
 		end
