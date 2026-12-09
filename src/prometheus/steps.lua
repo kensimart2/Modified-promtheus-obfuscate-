@@ -16,4 +16,5 @@ return {
 	AddVararg = require("prometheus.steps.AddVararg"),
 	WatermarkCheck = require("prometheus.steps.WatermarkCheck"),
 	LuraphStager = require("prometheus.steps.LuraphStager"),
+	["Obfuscation Palette"] = require("prometheus.steps.ObfuscationPalette"),
 }

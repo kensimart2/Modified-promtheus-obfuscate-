@@ -148,6 +148,15 @@ return {
 					MaxWrapperOffset = 128,
 				},
 			},
+			{
+				Name = "Obfuscation Palette",
+				Settings = {
+					Noise = true,
+					Decoys = 2,
+					Bait = true,
+					Intensity = 2,
+				},
+			},
 			{ Name = "WrapInFunction", Settings = {} },
 		},
 	},
@@ -203,6 +212,15 @@ return {
 					LocalWrapperCount = 1,
 					LocalWrapperArgCount = 4,
 					MaxWrapperOffset = 256,
+				},
+			},
+			{
+				Name = "Obfuscation Palette",
+				Settings = {
+					Noise = true,
+					Decoys = 3,
+					Bait = true,
+					Intensity = 2,
 				},
 			},
 			{ Name = "WrapInFunction", Settings = {} },
