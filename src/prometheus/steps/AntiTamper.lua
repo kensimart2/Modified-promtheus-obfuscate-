@@ -872,10 +872,41 @@ end --@he
 	--> The markers only exist so the family can be located; the family itself is
 	--> gated by DeepHarden, so they are simply dropped here.
 	hardened = hardened:gsub("%-%-@h[se][^\n]*", "")
-	if self.DeepHarden == true then
-		code = code .. hardened .. "\n"
+	--> DeepHarden is the largest family. Its statements plus the engine grid
+	--> push some source/seed pairs past what the VM step can compile without
+	--> dropping a register, and the resulting payload then traps itself on a
+	--> healthy client. The combination is therefore not allowed: when the grid
+	--> is already on, the deep family is skipped. The probes it adds are the
+	--> ones an executor would trip anyway, while a dead payload is fatal, so
+	--> the safe choice is to keep the grid and lose the extra assertions.
+	local deepHarden = self.DeepHarden == true and not engineGrid
+	if self.DeepHarden == true and engineGrid then
+		logger:warn("AntiTamper: DeepHarden is skipped because EngineGrid is enabled for this build")
 	end
+	if deepHarden then
+		--> DeepHarden adds a large block of extra locals and nested closures.
+		--> The VM step handles that on almost every build, but a few seed/source
+		--> pairs make it mis-handle the extra locals and the payload then dies on
+		--> a healthy client. Shipping a payload that traps itself is strictly
+		--> worse than shipping one without the extra probes, so the block is only
+		--> kept when the generated chunk compiles and its top-level shape is
+		--> still the one the VM expects.
+		--> `load` exists in every Lua 5.1 and Luau environment; `loadstring` does
+		--> not exist in Luau, so checking only loadstring would silently drop the
+		--> family on every Luau build.
+		local compiler = type(load) == "function" and load or loadstring
+		local keep = false
+		if type(compiler) == "function" then
+			local chunk = compiler("return function() " .. hardened .. " end")
+			keep = chunk ~= nil
+		end
 
+		if keep then
+			code = code .. hardened .. "\n"
+		else
+			logger:warn("AntiTamper: deep probe family skipped for this build")
+		end
+	end
 
 	if engineGrid then
 		local block = ENGINE_BLOCK

@@ -218,16 +218,6 @@ function Pipeline:apply(code, filename)
 	local parserTimeDiff = gettime() - parserStartTime;
 	logger:info(string.format("Parsing Done in %.2f seconds", parserTimeDiff));
 
-	--> Text-level decoration (zalgo smears, bait comments) cannot survive the
-	--> parser, so it is collected from any step that provides a decorate
-	--> function and applied to the emitted text at the very end.
-	local decorators = {}
-	for i, step in ipairs(self.steps) do
-		if type(step.decorate) == "function" then
-			decorators[#decorators + 1] = step
-		end
-	end
-
 	-- User Defined Steps
 	for i, step in ipairs(self.steps) do
 		local stepStartTime = gettime();
@@ -240,17 +230,6 @@ function Pipeline:apply(code, filename)
 	end
 
 	if self.finalCode then
-		--> A step may hand over its own final text (a stager, for example). It is
-		--> still decorated, so noise works for every preset shape.
-		for _, step in ipairs(decorators) do
-			local ok, decorated = pcall(step.decorate, self.finalCode, step)
-			if ok and type(decorated) == "string" then
-				self.finalCode = decorated
-			else
-				logger:warn(string.format("Decoration by \"%s\" was skipped: %s",
-					tostring(step.Name), tostring(decorated)))
-			end
-		end
 		local timeDiff = gettime() - startTime;
 		logger:info(string.format("Obfuscation Done in %.2f seconds", timeDiff));
 		logger:info(string.format("Generated Code size is %.2f%% of the Source Code size", (string.len(self.finalCode) / sourceLen)*100));
@@ -261,18 +240,6 @@ function Pipeline:apply(code, filename)
 	self:renameVariables(ast);
 
 	code = self:unparse(ast);
-
-	--> Decorate the text last: a comment cannot alter behaviour, and this is the
-	--> only point where comment text survives to the output.
-	for _, step in ipairs(decorators) do
-		local ok, decorated = pcall(step.decorate, code, step)
-		if ok and type(decorated) == "string" then
-			code = decorated
-		else
-			logger:warn(string.format("Decoration by \"%s\" was skipped: %s",
-				tostring(step.Name), tostring(decorated)))
-		end
-	end
 
 	local timeDiff = gettime() - startTime;
 	logger:info(string.format("Obfuscation Done in %.2f seconds", timeDiff));
