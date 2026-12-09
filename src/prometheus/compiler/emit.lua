@@ -609,7 +609,18 @@ return function(Compiler)
             blocks[decoyId] = decoyBlockObj;
         end
 
-        table.sort(blocks, function(a, b) return a.id < b.id end);
+        -- `blocks` is a mixed table: an array part plus a lookup by id. Sorting
+        -- the array part must therefore sort only the entries that carry an id;
+        -- a statement pushed in by another step has no id and would crash the
+        -- comparator.
+        table.sort(blocks, function(a, b)
+            local ai = type(a) == "table" and a.id or nil;
+            local bi = type(b) == "table" and b.id or nil;
+            if ai == nil or bi == nil then
+                return ai ~= nil;
+            end
+            return ai < bi;
+        end);
 
         -- Build a strict threshold condition between adjacent block IDs.
         -- Using a midpoint avoids exact-id comparisons while preserving dispatch.

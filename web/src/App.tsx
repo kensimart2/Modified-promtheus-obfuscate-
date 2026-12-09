@@ -1,4 +1,4 @@
-import { BookText, Check, Copy, Download, FileCode2, Loader2, Play, RotateCcw, Share2, Square, TriangleAlert } from "lucide-react"
+import { BookText, Check, Copy, Download, FileCode2, Loader2, Play, RotateCcw, Share2, Square } from "lucide-react"
 
 // Inline GitHub mark (Lucide removed the branded `Github` icon in v1).
 function GithubMark({ className }: { className?: string }) {
@@ -120,7 +120,7 @@ async function sha256Hex(input: string): Promise<string> {
 export default function App() {
   const [source, setSource] = useState(initialSource)
   const [output, setOutput] = useState("")
-  const [preset, setPreset] = useState<PresetName>("Luraph")
+  const [preset, setPreset] = useState<PresetName>("Medium")
   const [luaVersion, setLuaVersion] = useState<LuaVersion>("LuaU")
   const [prettyPrint, setPrettyPrint] = useState(false)
   const [seed, setSeed] = useState(createSeed)
@@ -558,7 +558,7 @@ export default function App() {
                 <SelectContent>
                   {PRESETS.map((item) => (
                     <SelectItem key={item} value={item}>
-                      {item === "Luraph" ? "Luraph v15 (Layer 2 Ultra-Compact - Recommended)" : item === "Strong" ? "Strong (Prometheus VM)" : item}
+                      {item}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -675,14 +675,6 @@ export default function App() {
                 <TooltipContent>Share link</TooltipContent>
               </Tooltip>
             </div>
-            {preset === "Strong" ? (
-              <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs leading-snug text-amber-900 md:col-span-2 xl:col-span-5 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
-                <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-                <p>
-                  Strong is highly complex and now fully supports both Lua 5.1 and Luau (LuaU) runtimes.
-                </p>
-              </div>
-            ) : null}
           </div>
         </section>
 
