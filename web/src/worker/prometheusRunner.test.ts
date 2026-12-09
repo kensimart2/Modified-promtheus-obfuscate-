@@ -694,6 +694,15 @@ it("executes obfuscated code with ConstantArray mixed encoding and rolling ciphe
     expect(healthy.ok).toBe(true)
     if (healthy.ok) expect(healthy.value).toBe("GRID_PAYLOAD")
 
+    // 2b) A client whose closure classifiers reject builtin C functions (the
+    //     shape several executors report) must not trip the identity probes:
+    //     they are ExecutorSafe-optional, so the default build drops them.
+    const classified = await runInFake(
+      `iscclosure = function() return false end islclosure = function() return false end`,
+    )
+    expect(classified.ok).toBe(true)
+    if (classified.ok) expect(classified.value).toBe("GRID_PAYLOAD")
+
     for (const tamper of [
       `Vector3.new = function() return setmetatable({}, { __metatable = "The metatable is locked" }) end`,
       `CFrame.new = function() return setmetatable({}, { __metatable = "The metatable is locked" }) end`,

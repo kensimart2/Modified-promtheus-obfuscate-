@@ -126,7 +126,7 @@ export default function App() {
   const [seed, setSeed] = useState(createSeed)
   const [watermark, setWatermark] = useState("")
   const [watermarkEnabled, setWatermarkEnabled] = useState(true)
-  const [executorSafe, setExecutorSafe] = useState(false)
+  const [executorSafe, setExecutorSafe] = useState(true)
   const [logs, setLogs] = useState<PrometheusLog[]>([])
   const [activeJob, setActiveJob] = useState<ActiveJob>("idle")
   const [copied, setCopied] = useState(false)

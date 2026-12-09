@@ -85,9 +85,13 @@ local function __AT_WRAPPER()
 
 assert(debug, "The debug library is required on Luau platforms. Please open a support ticket.")
 
--- iscclosure/islclosure only exist in executors. On a plain client they are
--- absent, so the identity probe degrades to a type check instead of crashing
+-- Identity probes. iscclosure/islclosure only exist in executors, and the
+-- closure shape they report varies between executors, so the whole group --
+-- core builtins and library functions alike -- sits behind one ExecutorSafe
+-- marker pair: emitted for hostile builds, dropped when ExecutorSafe is on.
+-- On a plain client the probes degrade to a type check instead of crashing
 -- (a crash here would look exactly like tamper and false-trap every client).
+do --@xs
 local __AT_ISC = iscclosure
 local __AT_ISL = islclosure
 local __AT_TASK = task
@@ -118,9 +122,8 @@ __AT_CHECK(pcall, "pcall")
 if type ~= nil then __AT_CHECK(type, "type") end
 __AT_CHECK(next, "next")
 if typeof ~= nil then __AT_CHECK(typeof, "typeof") end
--- Library/identity probes. The whole group is ExecutorSafe-optional, so it is
--- wrapped in one marker pair: either every line is emitted or none is.
-do --@xs
+-- Library probes share the same marker pair: either every line is emitted or
+-- none is.
 if string.gmatch ~= nil then __AT_CHECK(string.gmatch, "gmatch") end
 if string.format ~= nil then __AT_CHECK(string.format, "format") end
 if string.match ~= nil then __AT_CHECK(string.match, "match") end
@@ -921,21 +924,18 @@ end --@he
 		end)
 		block = block:gsub("%f[%a_]err%f[%A_]", trap)
 		block = block:gsub("%f[%a_]TRAPMARK%f[%A_]", trap)
-		--> Each marker always covers exactly one line, so a marker can never
-		--> swallow the rest of the block. ExecutorSafe deletes the probe lines it
-		--> marks; every other build just drops the markers themselves.
+		--> The markers are a range pair (--@xs opens it, --@xe closes it), so the
+		--> whole marked group is emitted or dropped together. ExecutorSafe drops
+		--> it; every other build keeps it and just strips the markers.
 		local lines = {}
-		local skipNext = false
+		local skipMarked = false
 		for line in block:gmatch("[^\n]*") do
 			if line:match("%-%-@xs%s*$") then
-				skipNext = executorSafe
+				skipMarked = executorSafe
 			elseif line:match("%-%-@xe%s*$") then
-				skipNext = false
-			else
-				if not skipNext then
-					lines[#lines + 1] = (line:gsub("%-%-@x[se][^\n]*", ""))
-				end
-				skipNext = false
+				skipMarked = false
+			elseif not skipMarked then
+				lines[#lines + 1] = (line:gsub("%-%-@x[se][^\n]*", ""))
 			end
 		end
 		block = table.concat(lines, "\n")
